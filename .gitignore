@@ -1,0 +1,25 @@
+# Secretos (nunca subir)
+.env
+
+# Entorno virtual y caché de Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Base de datos local
+*.db
+*.sqlite
+*.sqlite3
+
+# Audios (de usuarios y del Ground Truth)
+eval/audios/*
+!eval/audios/.gitkeep
+*.ogg
+*.opus
+*.mp3
+*.wav
+*.m4a
+
+# Weights & Biases
+wandb/
