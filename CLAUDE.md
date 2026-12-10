@@ -191,7 +191,7 @@ Actualiza esta lista a medida que avance el trabajo (marca con `x`).
 - [ ] Fase 0: cuentas, instalación y entorno
 - [ ] Fase 1: conceptos mínimos
 - [x] Fase 2: esqueleto FastAPI (`/health`)
-- [ ] Fase 3: WhatsApp conectado (el bot responde "Eco")
+- [x] Fase 3: WhatsApp conectado (el bot responde "Eco")
 - [ ] Fase 4: audio a texto
 - [ ] Fase 5: extracción con LLM + Intent Router
 - [ ] Fase 6: base de datos, consentimiento, acumulados, correcciones

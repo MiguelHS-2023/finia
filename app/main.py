@@ -1,16 +1,53 @@
 """Servidor FastAPI: rutas /health, GET /webhook y POST /webhook."""
 
+import hmac
+import json
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import BackgroundTasks, FastAPI, Query, Request, Response
+from fastapi.responses import PlainTextResponse
 
-from app.config import load_settings
+from app.config import Settings, load_settings
+from app.idempotency import SeenMessageIds
+from app.whatsapp import IncomingMessage, parse_incoming_messages, send_text, verify_signature
+
+logger = logging.getLogger(__name__)
+
+seen_message_ids = SeenMessageIds()
+
+
+class HideQueryStringFilter(logging.Filter):
+    """Quita los parámetros de la URL en el log de accesos de uvicorn.
+
+    Sin esto, la verificación de Meta dejaría hub.verify_token escrito en el log.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        # Formato de uvicorn.access: (cliente, método, ruta, versión_http, código)
+        if isinstance(args, tuple) and len(args) == 5 and isinstance(args[2], str):
+            record.args = (args[0], args[1], args[2].split("?", 1)[0], args[3], args[4])
+        return True
+
+
+def configure_app_logging() -> None:
+    """Muestra en consola los logs INFO de nuestro código (paquete app), con el estilo de uvicorn."""
+    app_logger = logging.getLogger("app")
+    if not app_logger.handlers:
+        handler = logging.StreamHandler()
+        handler.setFormatter(logging.Formatter("%(levelname)s:     %(name)s - %(message)s"))
+        app_logger.addHandler(handler)
+    app_logger.setLevel(logging.INFO)
+    app_logger.propagate = False
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Al arrancar, carga y valida la configuración; si falta algo, la app no inicia."""
+    logging.getLogger("uvicorn.access").addFilter(HideQueryStringFilter())
+    configure_app_logging()
     app.state.settings = load_settings()
     yield
 
@@ -22,3 +59,66 @@ app = FastAPI(title="FinIA", lifespan=lifespan)
 def health() -> dict[str, str]:
     """Confirma que el servidor está encendido y respondiendo."""
     return {"status": "ok"}
+
+
+@app.get("/webhook")
+def verify_webhook(
+    request: Request,
+    mode: str | None = Query(default=None, alias="hub.mode"),
+    verify_token: str | None = Query(default=None, alias="hub.verify_token"),
+    challenge: str | None = Query(default=None, alias="hub.challenge"),
+) -> Response:
+    """Verificación de Meta: si el token coincide, devolvemos hub.challenge tal cual."""
+    settings: Settings = request.app.state.settings
+    token_ok = verify_token is not None and hmac.compare_digest(
+        verify_token.encode(), settings.whatsapp_verify_token.encode()
+    )
+    if mode == "subscribe" and token_ok and challenge is not None:
+        return PlainTextResponse(challenge)
+    return PlainTextResponse("Forbidden", status_code=403)
+
+
+@app.post("/webhook")
+async def receive_webhook(request: Request, background_tasks: BackgroundTasks) -> Response:
+    """Recibe mensajes de Meta: valida la firma, responde 200 de inmediato y procesa en segundo plano."""
+    settings: Settings = request.app.state.settings
+    raw_body = await request.body()
+
+    signature = request.headers.get("X-Hub-Signature-256")
+    if not verify_signature(raw_body, signature, settings.whatsapp_app_secret):
+        logger.warning("Webhook rechazado: firma inválida")
+        return PlainTextResponse("Invalid signature", status_code=401)
+
+    try:
+        payload = json.loads(raw_body)
+    except ValueError:
+        # Respondemos 200 igual: si devolvemos error, Meta reintentaría el mismo cuerpo roto.
+        logger.warning("Webhook con JSON inválido; se ignora")
+        return PlainTextResponse("ok")
+
+    for message in parse_incoming_messages(payload):
+        if not seen_message_ids.check_and_add(message.message_id):
+            logger.info("Mensaje repetido ignorado: %s", message.log_id)
+            continue
+        background_tasks.add_task(process_message, message, settings)
+
+    return PlainTextResponse("ok")
+
+
+async def process_message(message: IncomingMessage, settings: Settings) -> None:
+    """Procesa un mensaje en segundo plano. Fase 3: responde con un eco."""
+    try:
+        logger.info("Procesando mensaje %s de tipo %s", message.log_id, message.type)
+        if message.type == "text" and message.text:
+            reply = f"Eco: {message.text}"
+        elif message.type == "audio" and message.media_id:
+            reply = "Recibí tu nota de voz 🎙️ Pronto la voy a poder escuchar."
+        else:
+            reply = "Por ahora solo entiendo mensajes de texto y notas de voz."
+        sent = await send_text(message.phone, reply, settings)
+        if sent:
+            logger.info("Respuesta enviada para el mensaje %s", message.log_id)
+        else:
+            logger.warning("No se pudo enviar la respuesta para el mensaje %s", message.log_id)
+    except Exception:  # nunca dejamos que un error tumbe el servidor
+        logger.exception("Error procesando el mensaje %s", message.log_id)
