@@ -144,3 +144,63 @@ async def send_text(
     finally:
         if own_client:
             await http.aclose()
+
+
+# --- Descarga de audios (media) ---
+# Según Meta: GET /{versión}/{media_id} devuelve una URL que vence en 5 minutos;
+# luego se descarga esa URL con el mismo token Bearer. Audios: máximo 16 MB.
+
+MAX_MEDIA_BYTES = 16 * 1024 * 1024
+MEDIA_TIMEOUT_SECONDS = 15.0
+
+
+class MediaDownloadError(RuntimeError):
+    """No se pudo obtener el audio desde Meta. El mensaje nunca incluye URLs ni tokens."""
+
+
+@dataclass(frozen=True)
+class MediaInfo:
+    """Datos del archivo en Meta. La URL va con repr=False: es temporal y firmada."""
+
+    url: str = field(repr=False)
+    mime_type: str
+    file_size: int | None
+
+
+def _auth_headers(settings: Settings) -> dict[str, str]:
+    return {"Authorization": f"Bearer {settings.whatsapp_token}"}
+
+
+async def get_media_info(media_id: str, settings: Settings, client: httpx.AsyncClient) -> MediaInfo:
+    """Paso 1: pide a Meta la URL temporal del archivo."""
+    url = f"{GRAPH_API_BASE_URL}/{settings.graph_api_version}/{media_id}"
+    params = {"phone_number_id": settings.whatsapp_phone_number_id}
+    try:
+        response = await client.get(url, params=params, headers=_auth_headers(settings))
+    except httpx.HTTPError as error:
+        raise MediaDownloadError(f"Fallo de red pidiendo la URL del audio ({type(error).__name__})") from None
+    if not response.is_success:
+        raise MediaDownloadError(
+            f"Meta no dio la URL del audio: HTTP {response.status_code} {describe_graph_error(response)}"
+        )
+    data = response.json()
+    media_url = data.get("url")
+    if not isinstance(media_url, str) or not media_url.startswith("https://"):
+        raise MediaDownloadError("La respuesta de Meta no trae una URL válida")
+    file_size = data.get("file_size")
+    if isinstance(file_size, int) and file_size > MAX_MEDIA_BYTES:
+        raise MediaDownloadError(f"El audio pesa demasiado ({file_size} bytes)")
+    return MediaInfo(media_url, str(data.get("mime_type") or "audio/ogg"), file_size)
+
+
+async def download_media(info: MediaInfo, settings: Settings, client: httpx.AsyncClient) -> bytes:
+    """Paso 2: descarga el binario a memoria (nunca a disco)."""
+    try:
+        response = await client.get(info.url, headers=_auth_headers(settings))
+    except httpx.HTTPError as error:
+        raise MediaDownloadError(f"Fallo de red descargando el audio ({type(error).__name__})") from None
+    if not response.is_success:
+        raise MediaDownloadError(f"Meta no entregó el audio: HTTP {response.status_code}")
+    if len(response.content) > MAX_MEDIA_BYTES:
+        raise MediaDownloadError("El audio descargado pesa demasiado")
+    return response.content
