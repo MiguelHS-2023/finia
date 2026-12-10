@@ -13,7 +13,7 @@ from app import messages
 from app.config import Settings, load_settings
 from app.idempotency import SeenMessageIds
 from app.stt import SttError, transcribe_media
-from app.whatsapp import IncomingMessage, parse_incoming_messages, send_text, verify_signature
+from app.whatsapp import IncomingMessage, parse_webhook, send_text, verify_signature
 
 logger = logging.getLogger(__name__)
 
@@ -98,7 +98,15 @@ async def receive_webhook(request: Request, background_tasks: BackgroundTasks) -
         logger.warning("Webhook con JSON inválido; se ignora")
         return PlainTextResponse("ok")
 
-    for message in parse_incoming_messages(payload):
+    parsed = parse_webhook(payload)
+    logger.info(
+        "Webhook: %d mensaje(s), %d estado(s), %d descartado(s)",
+        len(parsed.messages), parsed.statuses, len(parsed.skipped),
+    )
+    for reason in parsed.skipped:
+        logger.warning("Mensaje descartado: %s", reason)
+
+    for message in parsed.messages:
         if not seen_message_ids.check_and_add(message.message_id):
             logger.info("Mensaje repetido ignorado: %s", message.log_id)
             continue
@@ -117,7 +125,7 @@ async def process_message(message: IncomingMessage, settings: Settings) -> None:
             reply = await reply_for_audio(message, settings)
         else:
             reply = messages.UNSUPPORTED_TYPE
-        sent = await send_text(message.phone, reply, settings)
+        sent = await send_text(message.reply_address, reply, settings)
         if sent:
             logger.info("Respuesta enviada para el mensaje %s", message.log_id)
         else:

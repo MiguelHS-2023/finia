@@ -89,6 +89,62 @@ def test_malformed_payload_returns_empty(payload) -> None:
     assert parse_incoming_messages(payload) == []
 
 
+FAKE_BSUID = "CO.13491208655302741918"
+
+
+def test_message_with_only_bsuid_is_accepted() -> None:
+    """Si el usuario tiene nombre de usuario, Meta puede omitir "from" y mandar solo el BSUID."""
+    raw = text_msg()
+    raw.pop("from")
+    raw["from_user_id"] = FAKE_BSUID
+    [msg] = parse_incoming_messages(make_payload(raw))
+    assert msg.phone is None
+    assert msg.reply_address == FAKE_BSUID
+    assert FAKE_BSUID not in repr(msg)
+
+
+def test_phone_is_preferred_over_bsuid() -> None:
+    raw = text_msg()
+    raw["from_user_id"] = FAKE_BSUID
+    [msg] = parse_incoming_messages(make_payload(raw))
+    assert msg.reply_address == FAKE_PHONE
+
+
+def test_skipped_message_reason_names_fields_not_values() -> None:
+    from app.whatsapp import parse_webhook
+    raw = text_msg()
+    raw.pop("from")
+    parsed = parse_webhook(make_payload(raw))
+    assert parsed.messages == []
+    [reason] = parsed.skipped
+    assert "from/from_user_id" in reason
+    assert "un tinto" not in reason and "wamid" not in reason
+
+
+def test_parse_webhook_counts_statuses() -> None:
+    from app.whatsapp import parse_webhook
+    payload = make_payload()
+    payload["entry"][0]["changes"][0]["value"]["statuses"] = [{"id": "a"}, {"id": "b"}]
+    assert parse_webhook(payload).statuses == 2
+
+
+def test_send_text_to_bsuid_uses_recipient_field(fake_settings) -> None:
+    import asyncio
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json={})
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await send_text(FAKE_BSUID, "Hola", fake_settings, client)
+
+    assert asyncio.run(go()) is True
+    assert seen["body"]["recipient"] == FAKE_BSUID
+    assert "to" not in seen["body"]
+
+
 def test_message_without_id_is_skipped() -> None:
     broken = text_msg()
     broken.pop("id")

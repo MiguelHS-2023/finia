@@ -26,12 +26,15 @@ SEND_MAX_ATTEMPTS = 2
 
 @dataclass(frozen=True)
 class IncomingMessage:
-    """Un mensaje recibido. Teléfono e ID van con repr=False para que no salgan en logs."""
+    """Un mensaje recibido. ID, teléfono, BSUID y texto van con repr=False para no salir en logs."""
 
     # El ID de Meta (wamid) es base64 y contiene el teléfono: nunca se registra tal cual.
     message_id: str = field(repr=False)
-    phone: str = field(repr=False)
     type: str  # "text", "audio" u otro tipo que todavía no manejamos
+    # Desde abril de 2026, Meta puede omitir "from" (teléfono) si el usuario tiene nombre de
+    # usuario; en ese caso solo llega "from_user_id" (BSUID, p. ej. "CO.1234...").
+    phone: str | None = field(default=None, repr=False)
+    user_id: str | None = field(default=None, repr=False)
     text: str | None = field(default=None, repr=False)
     media_id: str | None = None
 
@@ -39,6 +42,20 @@ class IncomingMessage:
     def log_id(self) -> str:
         """Huella corta del ID, segura para logs: identifica el mensaje sin revelar el teléfono."""
         return hashlib.sha256(self.message_id.encode()).hexdigest()[:12]
+
+    @property
+    def reply_address(self) -> str:
+        """A quién responder: el teléfono si llegó; si no, el BSUID."""
+        return self.phone or self.user_id or ""
+
+
+@dataclass(frozen=True)
+class ParsedWebhook:
+    """Resultado de leer un webhook: mensajes válidos, cuántos estados y qué se descartó."""
+
+    messages: list[IncomingMessage]
+    statuses: int  # avisos de enviado/entregado/leído (se ignoran)
+    skipped: list[str]  # motivo de cada mensaje descartado (solo nombres de campos)
 
 
 def verify_signature(raw_body: bytes, signature_header: str | None, app_secret: str) -> bool:
@@ -51,28 +68,45 @@ def verify_signature(raw_body: bytes, signature_header: str | None, app_secret: 
     return hmac.compare_digest(received, expected)
 
 
-def parse_incoming_messages(payload: dict[str, Any]) -> list[IncomingMessage]:
-    """Extrae los mensajes del payload. Ignora estados (sent/delivered/read) y datos mal formados."""
+def parse_webhook(payload: Any) -> ParsedWebhook:
+    """Lee el payload de Meta: extrae mensajes, cuenta estados y anota los mensajes descartados."""
     messages: list[IncomingMessage] = []
+    skipped: list[str] = []
+    statuses = 0
     if not isinstance(payload, dict):
-        return messages
+        return ParsedWebhook(messages, statuses, skipped)
     for entry in payload.get("entry") or []:
         for change in (entry or {}).get("changes") or []:
             value = (change or {}).get("value") or {}
+            statuses += len(value.get("statuses") or [])
             for raw in value.get("messages") or []:
-                message = _parse_one_message(raw)
+                message, reason = _parse_one_message(raw)
                 if message is not None:
                     messages.append(message)
-    return messages
+                else:
+                    skipped.append(reason)
+    return ParsedWebhook(messages, statuses, skipped)
 
 
-def _parse_one_message(raw: Any) -> IncomingMessage | None:
-    """Convierte un mensaje crudo de Meta en IncomingMessage, o None si le faltan datos."""
+def parse_incoming_messages(payload: Any) -> list[IncomingMessage]:
+    """Atajo: solo los mensajes válidos del payload."""
+    return parse_webhook(payload).messages
+
+
+def _parse_one_message(raw: Any) -> tuple[IncomingMessage | None, str]:
+    """Convierte un mensaje crudo en IncomingMessage. Si no se puede, devuelve (None, motivo).
+
+    El motivo solo nombra campos (nunca sus valores), así que es seguro para logs.
+    """
     if not isinstance(raw, dict):
-        return None
-    message_id, phone, msg_type = raw.get("id"), raw.get("from"), raw.get("type")
-    if not (isinstance(message_id, str) and isinstance(phone, str) and isinstance(msg_type, str)):
-        return None
+        return None, "el mensaje no es un objeto JSON"
+    message_id, msg_type = raw.get("id"), raw.get("type")
+    phone, user_id = raw.get("from"), raw.get("from_user_id")
+    missing = [name for name, val in (("id", message_id), ("type", msg_type)) if not isinstance(val, str)]
+    if not isinstance(phone, str) and not isinstance(user_id, str):
+        missing.append("from/from_user_id")
+    if missing:
+        return None, f"faltan {missing}; campos presentes: {sorted(raw.keys())}"
 
     text: str | None = None
     media_id: str | None = None
@@ -80,7 +114,15 @@ def _parse_one_message(raw: Any) -> IncomingMessage | None:
         text = (raw.get("text") or {}).get("body")
     elif msg_type == "audio":  # las notas de voz también llegan como "audio" (voice: true)
         media_id = (raw.get("audio") or {}).get("id")
-    return IncomingMessage(message_id, phone, msg_type, text, media_id)
+    message = IncomingMessage(
+        message_id=message_id,
+        type=msg_type,
+        phone=phone if isinstance(phone, str) else None,
+        user_id=user_id if isinstance(user_id, str) else None,
+        text=text,
+        media_id=media_id,
+    )
+    return message, ""
 
 
 def describe_graph_error(response: httpx.Response) -> str:
@@ -97,13 +139,18 @@ def describe_graph_error(response: httpx.Response) -> str:
     return f"code={error.get('code')} subcode={error.get('error_subcode')} message={message!r}"
 
 
+def _recipient_field(address: str) -> dict[str, str]:
+    """Teléfono (solo dígitos) va en "to"; un BSUID (p. ej. "CO.1234...") va en "recipient"."""
+    return {"to": address} if address.isdigit() else {"recipient": address}
+
+
 async def send_text(
     to: str,
     body: str,
     settings: Settings,
     client: httpx.AsyncClient | None = None,
 ) -> bool:
-    """Envía un mensaje de texto por WhatsApp. Devuelve True si Meta lo aceptó.
+    """Envía un mensaje de texto por WhatsApp a un teléfono o BSUID. Devuelve True si Meta lo aceptó.
 
     Nunca lanza excepciones: si falla la red, reintenta una vez y luego devuelve False.
     """
@@ -115,7 +162,7 @@ async def send_text(
     data = {
         "messaging_product": "whatsapp",
         "recipient_type": "individual",
-        "to": to,
+        **_recipient_field(to),
         "type": "text",
         "text": {"body": body[:MAX_TEXT_LENGTH]},
     }
@@ -133,8 +180,9 @@ async def send_text(
                 if response.is_success:
                     return True
                 logger.warning(
-                    "Meta rechazó el envío (intento %d): HTTP %d %s",
-                    attempt, response.status_code, describe_graph_error(response),
+                    "Meta rechazó el envío (intento %d, destino=%s): HTTP %d %s",
+                    attempt, "teléfono" if to.isdigit() else "BSUID",
+                    response.status_code, describe_graph_error(response),
                 )
                 if response.status_code < 500:
                     return False  # error 4xx: reintentar no lo arregla
