@@ -8,7 +8,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 import app.main as main
+from app import messages
 from app.idempotency import SeenMessageIds
+from app.stt import SttError, TranscriptionResult
 
 FAKE_PHONE = "573000000000"
 
@@ -81,11 +83,50 @@ def test_text_message_gets_echo(client) -> None:
     assert client.sent == [(FAKE_PHONE, "Eco: un tinto")]
 
 
-def test_audio_message_gets_reply(client) -> None:
-    audio = {"from": FAKE_PHONE, "id": "wamid.A1", "type": "audio", "audio": {"id": "MEDIA1", "voice": True}}
-    post_signed(client, payload_with(audio))
-    assert len(client.sent) == 1
-    assert "nota de voz" in client.sent[0][1]
+def audio_msg(msg_id: str = "wamid.A1") -> dict:
+    return {"from": FAKE_PHONE, "id": msg_id, "type": "audio", "audio": {"id": "MEDIA1", "voice": True}}
+
+
+def fake_transcriber(text: str | None = None, error: str | None = None):
+    """Reemplaza transcribe_media: devuelve el texto dado o lanza SttError."""
+    calls: list[str] = []
+
+    async def fake(media_id: str, settings, client=None) -> TranscriptionResult:
+        calls.append(media_id)
+        if error:
+            raise SttError(error)
+        return TranscriptionResult(text or "", 0.3, 0.2, 0.0, 0.9)
+
+    fake.calls = calls
+    return fake
+
+
+def test_audio_message_replies_with_transcription(client, monkeypatch) -> None:
+    transcriber = fake_transcriber("me tomé un tinto por dos lucas")
+    monkeypatch.setattr(main, "transcribe_media", transcriber)
+    post_signed(client, payload_with(audio_msg()))
+    assert transcriber.calls == ["MEDIA1"]
+    assert client.sent == [(FAKE_PHONE, "Escuché: «me tomé un tinto por dos lucas»")]
+
+
+def test_audio_failure_asks_to_resend(client, monkeypatch) -> None:
+    monkeypatch.setattr(main, "transcribe_media", fake_transcriber(error="Groq no transcribió: HTTP 401"))
+    post_signed(client, payload_with(audio_msg()))
+    assert client.sent == [(FAKE_PHONE, messages.AUDIO_FAILED)]
+
+
+def test_empty_transcription_asks_to_resend(client, monkeypatch) -> None:
+    monkeypatch.setattr(main, "transcribe_media", fake_transcriber(""))
+    post_signed(client, payload_with(audio_msg()))
+    assert client.sent == [(FAKE_PHONE, messages.AUDIO_EMPTY)]
+
+
+def test_transcription_text_is_not_logged(client, monkeypatch, caplog) -> None:
+    monkeypatch.setattr(main, "transcribe_media", fake_transcriber("texto privado del usuario"))
+    with caplog.at_level("INFO", logger="app"):
+        post_signed(client, payload_with(audio_msg()))
+    assert "texto privado" not in caplog.text
+    assert "t_total" in caplog.text
 
 
 def test_duplicate_message_is_processed_once(client) -> None:

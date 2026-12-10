@@ -9,8 +9,10 @@ from contextlib import asynccontextmanager
 from fastapi import BackgroundTasks, FastAPI, Query, Request, Response
 from fastapi.responses import PlainTextResponse
 
+from app import messages
 from app.config import Settings, load_settings
 from app.idempotency import SeenMessageIds
+from app.stt import SttError, transcribe_media
 from app.whatsapp import IncomingMessage, parse_incoming_messages, send_text, verify_signature
 
 logger = logging.getLogger(__name__)
@@ -106,15 +108,15 @@ async def receive_webhook(request: Request, background_tasks: BackgroundTasks) -
 
 
 async def process_message(message: IncomingMessage, settings: Settings) -> None:
-    """Procesa un mensaje en segundo plano. Fase 3: responde con un eco."""
+    """Procesa un mensaje en segundo plano. Fase 4: eco de textos y transcripción de audios."""
     try:
         logger.info("Procesando mensaje %s de tipo %s", message.log_id, message.type)
         if message.type == "text" and message.text:
-            reply = f"Eco: {message.text}"
+            reply = messages.ECHO_TEXT.format(text=message.text)
         elif message.type == "audio" and message.media_id:
-            reply = "Recibí tu nota de voz 🎙️ Pronto la voy a poder escuchar."
+            reply = await reply_for_audio(message, settings)
         else:
-            reply = "Por ahora solo entiendo mensajes de texto y notas de voz."
+            reply = messages.UNSUPPORTED_TYPE
         sent = await send_text(message.phone, reply, settings)
         if sent:
             logger.info("Respuesta enviada para el mensaje %s", message.log_id)
@@ -122,3 +124,19 @@ async def process_message(message: IncomingMessage, settings: Settings) -> None:
             logger.warning("No se pudo enviar la respuesta para el mensaje %s", message.log_id)
     except Exception:  # nunca dejamos que un error tumbe el servidor
         logger.exception("Error procesando el mensaje %s", message.log_id)
+
+
+async def reply_for_audio(message: IncomingMessage, settings: Settings) -> str:
+    """Transcribe la nota de voz y arma la respuesta. Registra tiempos, nunca el texto."""
+    try:
+        result = await transcribe_media(message.media_id or "", settings)
+    except SttError as error:
+        logger.warning("No se pudo transcribir el mensaje %s: %s", message.log_id, error)
+        return messages.AUDIO_FAILED
+    logger.info(
+        "Audio %s transcrito: t_descarga=%.2fs t_convert=%.2fs t_stt=%.2fs t_total=%.2fs",
+        message.log_id, result.t_descarga, result.t_convert, result.t_stt, result.t_total,
+    )
+    if not result.text:
+        return messages.AUDIO_EMPTY
+    return messages.HEARD_AUDIO.format(text=result.text)
