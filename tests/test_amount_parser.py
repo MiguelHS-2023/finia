@@ -44,6 +44,12 @@ def test_parser_finds_nothing_when_no_amount(text: str) -> None:
     ("medio palo", [500000]),
     # Varios montos en una frase
     ("cinco lucas y dos mil", [5000, 2000]),
+    # «un»/«una» después de un número es un artículo, salvo antes de mil o millón
+    ("buseta de dos mil cuatrocientos, una empanada de dos mil y una recarga de tres mil", [2400, 2000, 3000]),
+    ("pagué dos mil quinientos un tinto de mil", [2500, 1000]),
+    ("doscientos un mil", [201000]),
+    ("trescientos un millones", [301000000]),
+    ("ciento uno", [101]),
 ])
 def test_parser_specific_forms(text: str, expected: list[int]) -> None:
     assert parse_amounts(text) == expected
