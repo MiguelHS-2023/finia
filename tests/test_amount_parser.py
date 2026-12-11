@@ -5,16 +5,17 @@ import pytest
 from app.amount_parser import parse_amounts, parse_total_amount
 from tests.phrases import PHRASES
 
-PHRASES_WITH_AMOUNT = [(text, intent, monto) for text, intent, monto, _ in PHRASES if monto is not None]
-PHRASES_WITHOUT_AMOUNT = [text for text, _, monto, _ in PHRASES if monto is None]
+PHRASES_WITH_AMOUNT = [(text, intent, [m for m, _ in gastos]) for text, intent, gastos in PHRASES if gastos]
+PHRASES_WITHOUT_AMOUNT = [text for text, _, gastos in PHRASES if not gastos]
 
 
 @pytest.mark.parametrize("text, intent, expected", PHRASES_WITH_AMOUNT)
-def test_parser_finds_amount_in_phrases(text: str, intent: str, expected: int) -> None:
+def test_parser_finds_amounts_in_phrases(text: str, intent: str, expected: list[int]) -> None:
     if intent == "corregir":
-        assert expected in parse_amounts(text)
+        assert set(expected) <= set(parse_amounts(text))
     else:
-        assert parse_total_amount(text) == expected
+        assert parse_amounts(text) == expected  # un monto por gasto, en el mismo orden
+        assert parse_total_amount(text) == sum(expected)
 
 
 @pytest.mark.parametrize("text", PHRASES_WITHOUT_AMOUNT)

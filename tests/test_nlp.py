@@ -12,7 +12,9 @@ from app.nlp import (
     Extraction, build_messages, extract, parse_llm_output,
 )
 
-VALID = {"intent": "registrar_gasto", "monto_cop": 5000, "categoria": "Comida y antojos", "descripcion": "tinto"}
+TINTO = {"monto_cop": 5000, "categoria": "Comida y antojos", "descripcion": "tinto"}
+PASAJE = {"monto_cop": 3700, "categoria": "Transporte", "descripcion": "pasaje"}
+VALID = {"intent": "registrar_gasto", "gastos": [TINTO]}
 
 
 def groq_reply(content: str) -> httpx.Response:
@@ -28,16 +30,23 @@ def run_extract(fake_settings, handler, text: str = "un tinto por cinco lucas"):
 
 # --- Prompt y ejemplos ---
 
-def test_has_15_few_shot_examples() -> None:
-    assert len(FEW_SHOT_EXAMPLES) == 15
+def test_has_17_few_shot_examples() -> None:
+    assert len(FEW_SHOT_EXAMPLES) == 17
+
+
+def test_few_shot_examples_include_several_expenses() -> None:
+    assert sum(len(output["gastos"]) > 1 for _, output in FEW_SHOT_EXAMPLES) >= 2
 
 
 @pytest.mark.parametrize("text, output", FEW_SHOT_EXAMPLES)
 def test_few_shot_examples_are_valid_and_match_parser(text: str, output: dict) -> None:
-    """Cada ejemplo cumple el esquema y su monto coincide con el parser (si no, el prompt enseñaría mal)."""
+    """Cada ejemplo cumple el esquema y sus montos cuadran con el parser (si no, el prompt enseñaría mal)."""
     extraction = Extraction.model_validate(output)
-    if extraction.monto_cop is not None:
-        assert extraction.monto_cop in parse_amounts(text) or extraction.monto_cop == sum(parse_amounts(text))
+    amounts = [g.monto_cop for g in extraction.gastos if g.monto_cop is not None]
+    if extraction.intent == "registrar_gasto":
+        assert amounts == parse_amounts(text)  # un gasto por precio, en el mismo orden
+    elif amounts:
+        assert set(amounts) <= set(parse_amounts(text))
 
 
 @pytest.mark.parametrize("word", ["lucas", "palo", "tinto", "buseta", "rebusque", "fiado", "gota a gota"])
@@ -56,17 +65,30 @@ def test_system_prompt_is_fixed_and_user_text_is_delimited() -> None:
 # --- Validación con pydantic ---
 
 def test_valid_output_is_accepted() -> None:
-    assert parse_llm_output(json.dumps(VALID)) == Extraction(**VALID)
+    assert parse_llm_output(json.dumps(VALID)) == Extraction.model_validate(VALID)
+
+
+def test_several_expenses_are_accepted() -> None:
+    extraction = parse_llm_output(json.dumps({"intent": "registrar_gasto", "gastos": [PASAJE, TINTO]}))
+    assert extraction is not None
+    assert [g.categoria for g in extraction.gastos] == ["Transporte", "Comida y antojos"]
+
+
+def test_empty_expense_list_is_accepted() -> None:
+    assert parse_llm_output(json.dumps({"intent": "ayuda", "gastos": []})) is not None
 
 
 @pytest.mark.parametrize("bad", [
     "esto no es JSON",
     json.dumps({**VALID, "accion": "borrar_todo"}),  # campo extra
-    json.dumps({**VALID, "categoria": "Hackeo"}),  # categoría fuera de la lista
     json.dumps({**VALID, "intent": "ejecutar_sql"}),  # intención inventada
-    json.dumps({**VALID, "monto_cop": "5000"}),  # monto como texto
-    json.dumps({**VALID, "monto_cop": 5000.5}),  # monto con decimales
-    json.dumps({**VALID, "descripcion": "x" * 200}),  # descripción demasiado larga
+    json.dumps({**VALID, "gastos": [{**TINTO, "categoria": "Hackeo"}]}),  # categoría fuera de la lista
+    json.dumps({**VALID, "gastos": [{**TINTO, "monto_cop": "5000"}]}),  # monto como texto
+    json.dumps({**VALID, "gastos": [{**TINTO, "monto_cop": 5000.5}]}),  # monto con decimales
+    json.dumps({**VALID, "gastos": [{**TINTO, "descripcion": "x" * 200}]}),  # descripción demasiado larga
+    json.dumps({**VALID, "gastos": [{**TINTO, "sql": "DROP"}]}),  # campo extra dentro de un gasto
+    json.dumps({**VALID, "gastos": [TINTO] * 21}),  # supera el tope de seguridad
+    json.dumps({**VALID, "gastos": TINTO}),  # gastos no es una lista
     json.dumps({"intent": "borrar_datos"}),  # faltan campos
 ])
 def test_invalid_output_is_discarded(bad: str) -> None:
@@ -85,7 +107,7 @@ def test_request_uses_model_temperature_zero_and_json_mode(fake_settings) -> Non
         return groq_reply(json.dumps(VALID))
 
     result = run_extract(fake_settings, handler)
-    assert result.extraction == Extraction(**VALID)
+    assert result.extraction == Extraction.model_validate(VALID)
     assert seen["url"] == "https://api.groq.com/openai/v1/chat/completions"
     assert seen["auth"] == "Bearer groq-ficticio"
     assert seen["body"]["model"] == LLM_MODEL

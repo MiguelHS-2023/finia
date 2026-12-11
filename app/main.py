@@ -3,6 +3,7 @@
 import hmac
 import json
 import logging
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -12,6 +13,7 @@ from fastapi.responses import PlainTextResponse
 from app import messages
 from app.config import Settings, load_settings
 from app.idempotency import SeenMessageIds
+from app.intent_router import RouterDecision, route
 from app.stt import SttError, transcribe_media
 from app.whatsapp import IncomingMessage, parse_webhook, send_text, verify_signature
 
@@ -116,13 +118,14 @@ async def receive_webhook(request: Request, background_tasks: BackgroundTasks) -
 
 
 async def process_message(message: IncomingMessage, settings: Settings) -> None:
-    """Procesa un mensaje en segundo plano. Fase 4: eco de textos y transcripción de audios."""
+    """Procesa un mensaje en segundo plano: texto o audio -> Intent Router -> respuesta."""
     try:
         logger.info("Procesando mensaje %s de tipo %s", message.log_id, message.type)
+        started = time.perf_counter()
         if message.type == "text" and message.text:
-            reply = messages.ECHO_TEXT.format(text=message.text)
+            reply = await reply_for_text(message.text, message, settings, started)
         elif message.type == "audio" and message.media_id:
-            reply = await reply_for_audio(message, settings)
+            reply = await reply_for_audio(message, settings, started)
         else:
             reply = messages.UNSUPPORTED_TYPE
         sent = await send_text(message.reply_address, reply, settings)
@@ -134,17 +137,43 @@ async def process_message(message: IncomingMessage, settings: Settings) -> None:
         logger.exception("Error procesando el mensaje %s", message.log_id)
 
 
-async def reply_for_audio(message: IncomingMessage, settings: Settings) -> str:
-    """Transcribe la nota de voz y arma la respuesta. Registra tiempos, nunca el texto."""
+async def reply_for_audio(message: IncomingMessage, settings: Settings, started: float) -> str:
+    """Transcribe la nota de voz y la pasa al Intent Router. Registra tiempos, nunca el texto."""
     try:
         result = await transcribe_media(message.media_id or "", settings)
     except SttError as error:
         logger.warning("No se pudo transcribir el mensaje %s: %s", message.log_id, error)
         return messages.AUDIO_FAILED
     logger.info(
-        "Audio %s transcrito: t_descarga=%.2fs t_convert=%.2fs t_stt=%.2fs t_total=%.2fs",
-        message.log_id, result.t_descarga, result.t_convert, result.t_stt, result.t_total,
+        "Audio %s transcrito: t_descarga=%.2fs t_convert=%.2fs t_stt=%.2fs",
+        message.log_id, result.t_descarga, result.t_convert, result.t_stt,
     )
     if not result.text:
         return messages.AUDIO_EMPTY
-    return messages.HEARD_AUDIO.format(text=result.text)
+    # En pruebas mostramos lo que escuchó Whisper para detectar errores de voz.
+    heard = messages.HEARD_AUDIO.format(text=result.text)
+    return heard + "\n" + await reply_for_text(result.text, message, settings, started)
+
+
+async def reply_for_text(text: str, message: IncomingMessage, settings: Settings, started: float) -> str:
+    """Pasa el texto por el Intent Router, registra la decisión y arma la respuesta."""
+    decision = await route(text, settings)
+    log_decision(message, decision, time.perf_counter() - started)
+    return messages.reply_for_decision(decision)
+
+
+def log_decision(message: IncomingMessage, decision: RouterDecision, t_total: float) -> None:
+    """Registra la decisión como JSON. Solo campos estructurados: nunca el texto ni la descripción."""
+    extraction = decision.extraction
+    summary = {
+        "intent": extraction.intent if extraction else None,
+        "accion": decision.action,
+        "gastos_llm": [{"monto_cop": g.monto_cop, "categoria": g.categoria} for g in extraction.gastos]
+        if extraction else [],
+        "monto_cop": decision.monto_cop,
+        "candidatos": list(decision.candidatos),
+        "motivo": decision.motivo,
+        "t_llm": round(decision.t_llm, 2),
+        "t_total": round(t_total, 2),
+    }
+    logger.info("Decisión %s: %s", message.log_id, json.dumps(summary, ensure_ascii=False))

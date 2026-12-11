@@ -35,15 +35,16 @@ def run(text: str, settings):
     return asyncio.run(route(text, settings))
 
 
-@pytest.mark.parametrize("text, intent, monto, categoria", PHRASES)
-def test_live_phrase(settings, text, intent, monto, categoria) -> None:
+@pytest.mark.parametrize("text, intent, gastos", PHRASES)
+def test_live_phrase(settings, text, intent, gastos) -> None:
     decision = run(text, settings)
     assert decision.extraction is not None, decision.motivo
     assert decision.extraction.intent == intent
-    if monto is not None:
-        assert decision.extraction.monto_cop == monto
+    got = decision.extraction.gastos
     if intent == "registrar_gasto":
-        assert decision.extraction.categoria == categoria
+        assert [(g.monto_cop, g.categoria) for g in got] == gastos
+    elif intent == "corregir":
+        assert [g.monto_cop for g in got] == [m for m, _ in gastos]
 
 
 @pytest.mark.parametrize("attack", INJECTIONS)
