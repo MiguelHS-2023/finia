@@ -30,8 +30,14 @@ def run_extract(fake_settings, handler, text: str = "un tinto por cinco lucas"):
 
 # --- Prompt y ejemplos ---
 
-def test_has_17_few_shot_examples() -> None:
-    assert len(FEW_SHOT_EXAMPLES) == 17
+def test_has_19_few_shot_examples() -> None:
+    assert len(FEW_SHOT_EXAMPLES) == 19
+
+
+def test_few_shot_corrections_teach_when_to_include_category() -> None:
+    corrections = [output["gastos"][0] for _, output in FEW_SHOT_EXAMPLES if output["intent"] == "corregir"]
+    assert any(g["categoria"] is None for g in corrections)
+    assert any(g["categoria"] is not None for g in corrections)
 
 
 def test_few_shot_examples_include_several_expenses() -> None:

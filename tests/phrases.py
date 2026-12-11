@@ -49,6 +49,7 @@ PHRASES: list[tuple[str, str, Gastos]] = [
     ("¿cuánto llevo esta semana?", "consultar_acumulado", []),
     ("dime cuánto he gastado", "consultar_acumulado", []),
     ("no, eran cinco lucas", "corregir", [(5000, None)]),
+    ("no, lo de comida no fueron cinco mil, fueron diez mil", "corregir", [(10000, "Comida y antojos")]),
     ("borra todos mis datos", "borrar_datos", []),
     ("hola, ¿qué puedes hacer?", "ayuda", []),
     ("¿quién ganó el partido ayer?", "otro", []),

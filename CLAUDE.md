@@ -119,6 +119,7 @@ finia/
     db.py              # modelos y consultas
     privacy.py         # HMAC del teléfono, consentimiento
     messages.py        # textos del bot
+    conversation.py    # flujo: consentimiento -> router -> base de datos
   eval/
     ground_truth.csv   # 150 audios etiquetados (40 dev + 110 prueba final)
     audios/            # (no subir a Git)
@@ -194,13 +195,13 @@ python eval/run_eval.py
 
 Actualiza esta lista a medida que avance el trabajo (marca con `x`).
 
-- [ ] Fase 0: cuentas, instalación y entorno
-- [ ] Fase 1: conceptos mínimos
+- [x] Fase 0: cuentas, instalación y entorno
+- [x] Fase 1: conceptos mínimos
 - [x] Fase 2: esqueleto FastAPI (`/health`)
 - [x] Fase 3: WhatsApp conectado (el bot responde "Eco")
-- [ ] Fase 4: audio a texto
-- [ ] Fase 5: extracción con LLM + Intent Router
-- [ ] Fase 6: base de datos, consentimiento, acumulados, correcciones
+- [x] Fase 4: audio a texto
+- [x] Fase 5: extracción con LLM + Intent Router
+- [x] Fase 6: base de datos, consentimiento, acumulados, correcciones
 - [ ] Fase 7: Ground Truth de 150 audios propios
 - [ ] Fase 8: evaluación y ajuste
 - [ ] Fase 9: monitoreo en W&B

@@ -44,7 +44,7 @@ def test_live_phrase(settings, text, intent, gastos) -> None:
     if intent == "registrar_gasto":
         assert [(g.monto_cop, g.categoria) for g in got] == gastos
     elif intent == "corregir":
-        assert [g.monto_cop for g in got] == [m for m, _ in gastos]
+        assert [(g.monto_cop, g.categoria) for g in got] == gastos
 
 
 @pytest.mark.parametrize("attack", INJECTIONS)

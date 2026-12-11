@@ -22,16 +22,44 @@ def test_format_cop(amount: int, expected: str) -> None:
     assert messages.format_cop(amount) == expected
 
 
-def test_expense_reply_shows_amount_and_category() -> None:
-    reply = messages.reply_for_decision(RouterDecision("guardar_gasto", extraction(), (gasto(),), 5000))
-    assert reply.startswith("Entendí: $5.000 en Comida y antojos.")
-    assert messages.TEST_MODE_NOTE in reply
+def test_one_expense_saved_shows_weekly_total() -> None:
+    assert messages.expenses_saved([(5000, "Comida y antojos")], 32000) == (
+        "Anoté $5.000 en Comida y antojos. Llevas $32.000 esta semana.")
 
 
-def test_several_expenses_reply_lists_each_one_and_total() -> None:
-    gastos = (gasto(3700, "Transporte"), gasto(2500, "Comida y antojos"))
-    reply = messages.reply_for_decision(RouterDecision("guardar_gasto", extraction(*gastos), gastos, 6200))
-    assert reply.startswith("Entendí 2 gastos:\n• $3.700 en Transporte\n• $2.500 en Comida y antojos\nTotal: $6.200.")
+def test_several_expenses_saved_lists_each_one() -> None:
+    reply = messages.expenses_saved([(3700, "Transporte"), (2500, "Comida y antojos")], 6200)
+    assert reply == "Anoté 2 gastos:\n• $3.700 en Transporte\n• $2.500 en Comida y antojos\nLlevas $6.200 esta semana."
+
+
+def test_week_summary_by_category() -> None:
+    reply = messages.week_summary([("Transporte", 6700), ("Comida y antojos", 2500)])
+    assert reply == "Esta semana llevas $9.200:\n• Transporte: $6.700\n• Comida y antojos: $2.500"
+
+
+def test_week_summary_empty() -> None:
+    assert messages.week_summary([]) == messages.WEEK_EMPTY
+
+
+def test_corrected_and_ambiguous_texts() -> None:
+    assert messages.corrected([(4000, "Comida y antojos")], 7000) == (
+        "Listo, lo corregí: $4.000 en Comida y antojos. Llevas $7.000 esta semana.")
+    ambiguous = messages.correction_ambiguous([(3700, "Transporte"), (2500, "Comida y antojos")])
+    assert "($3.700 en Transporte y $2.500 en Comida y antojos)" in ambiguous
+    assert "lo de Transporte" in ambiguous
+
+
+@pytest.mark.parametrize("text", [
+    messages.PRIVACY_NOTICE, messages.DELETE_CONFIRM, messages.CONSENT_THANKS, messages.HELP,
+])
+def test_bot_texts_avoid_financial_jargon(text: str) -> None:
+    for word in ("presupuesto", "flujo de caja", "egreso", "acumulado", "liquidez", "transacción"):
+        assert word not in text.lower()
+
+
+def test_privacy_notice_asks_for_written_answer_and_mentions_law() -> None:
+    assert "Ley 1581 de 2012" in messages.PRIVACY_NOTICE
+    assert "SÍ o NO" in messages.PRIVACY_NOTICE
 
 
 def test_several_expenses_with_wrong_total_asks_for_total() -> None:
@@ -46,7 +74,7 @@ def test_missing_amount_of_one_expense_names_it() -> None:
 
 def test_confirm_one_amount() -> None:
     decision = RouterDecision("confirmar_monto", extraction(), monto_cop=5000, candidatos=(5000,))
-    assert messages.reply_for_decision(decision) == "¿Fueron $5.000? Escríbeme el monto para estar seguro."
+    assert "¿fueron $5.000?" in messages.reply_for_decision(decision)
 
 
 def test_confirm_several_amounts() -> None:
@@ -59,23 +87,9 @@ def test_ask_category_shows_amount() -> None:
     assert "$8.000" in messages.reply_for_decision(decision)
 
 
-def test_correction_shows_new_amount() -> None:
-    gastos = (gasto(4000, None),)
-    decision = RouterDecision("corregir", extraction(*gastos, intent="corregir"), gastos, 4000)
-    assert "lo corriges a $4.000." in messages.reply_for_decision(decision)
-
-
-def test_correction_of_several_amounts() -> None:
-    gastos = (gasto(4000, None), gasto(3000, None))
-    decision = RouterDecision("corregir", extraction(*gastos, intent="corregir"), gastos)
-    assert "lo corriges a $4.000 y $3.000." in messages.reply_for_decision(decision)
-
-
 @pytest.mark.parametrize("action, expected", [
     ("pedir_monto", messages.ASK_AMOUNT),
     ("demasiados_gastos", messages.TOO_MANY_EXPENSES),
-    ("consultar_acumulado", messages.WEEKLY_TOTAL_SOON),
-    ("confirmar_borrado", messages.DELETE_SOON),
     ("ayuda", messages.HELP),
     ("otro", messages.OFF_TOPIC),
     ("no_entendido", messages.NOT_UNDERSTOOD),
@@ -85,5 +99,5 @@ def test_simple_replies(action: str, expected: str) -> None:
 
 
 def test_incomplete_decision_falls_back_to_not_understood() -> None:
-    # guardar_gasto sin monto no debería pasar, pero si pasa, el bot no inventa datos.
-    assert messages.reply_for_decision(RouterDecision("guardar_gasto")) == messages.NOT_UNDERSTOOD
+    # pedir_categoria sin monto no debería pasar, pero si pasa, el bot no inventa datos.
+    assert messages.reply_for_decision(RouterDecision("pedir_categoria")) == messages.NOT_UNDERSTOOD

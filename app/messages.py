@@ -1,30 +1,79 @@
-"""Textos que el bot envía al usuario. Tono corto, cálido y sin jerga financiera."""
+"""Textos que el bot envía al usuario. Tono corto, cálido y sin jerga financiera.
+
+Las funciones reciben datos simples (montos y categorías), nunca objetos de la base de datos.
+"""
+
+from collections.abc import Sequence
 
 from app.intent_router import RouterDecision
 
+ExpenseLine = tuple[int, str]  # (monto_cop, categoria)
+CategoryTotal = tuple[str, int]  # (categoria, total), como lo devuelve db.weekly_totals
+
+EXAMPLE = "Por ejemplo: «me tomé un tinto y una empanada por cinco lucas»."
+
+# --- Aviso de privacidad y consentimiento (Ley 1581 de 2012) ---
+PRIVACY_NOTICE = (
+    "¡Hola! Soy FinIA y te ayudo a anotar tus gastos con notas de voz o mensajes.\n\n"
+    "Antes de empezar, te cuento cómo cuido tus datos:\n"
+    "• Solo guardo los gastos que me cuentes: monto, categoría y una descripción corta.\n"
+    "• No guardo tus audios. Tu número no queda guardado tal cual: lo convierto en un código.\n"
+    "• Para entender tus mensajes uso un servicio externo de inteligencia artificial (Groq).\n"
+    "• Uso tus datos solo para mostrarte tus gastos. Puedes consultarlos, corregirlos "
+    "o borrarlos cuando quieras.\n\n"
+    "FinIA es un proyecto académico de la Universidad Autónoma del Caribe. "
+    "Tratamos tus datos según la Ley 1581 de 2012 (Habeas Data).\n\n"
+    "¿Aceptas? Escríbeme SÍ o NO."
+)
+CONSENT_THANKS = (
+    "¡Listo, gracias! Ya puedes contarme tus gastos. " + EXAMPLE
+    + "\nPara ver cuánto llevas, pregúntame «¿cuánto llevo esta semana?»."
+)
+CONSENT_DECLINED = "Está bien, no guardo nada. Si cambias de opinión, escríbeme cuando quieras."
+
+# --- Audio y tipos de mensaje ---
 HEARD_AUDIO = "Escuché: «{text}»"
 AUDIO_EMPTY = "Uy, no alcancé a escuchar nada en tu nota de voz. ¿Me la mandas otra vez?"
 AUDIO_FAILED = "Uy, no pude escuchar bien tu nota de voz. ¿Me la mandas otra vez o me lo escribes?"
 UNSUPPORTED_TYPE = "Por ahora solo entiendo mensajes de texto y notas de voz."
 
-# Fase 5: todavía no hay base de datos, así que el bot aclara que no guarda nada.
-TEST_MODE_NOTE = "(Estoy en pruebas: todavía no guardo nada)."
-EXAMPLE = "Por ejemplo: «me tomé un tinto y una empanada por cinco lucas»."
+# --- Gastos guardados y resumen de la semana ---
+EXPENSE_SAVED = "Anoté {monto} en {categoria}. Llevas {total} esta semana."
+EXPENSES_SAVED = "Anoté {n} gastos:\n{lista}\nLlevas {total} esta semana."
+WEEK_SUMMARY = "Esta semana llevas {total}:\n{lista}"
+WEEK_EMPTY = "Esta semana todavía no has anotado gastos. Cuéntame el primero cuando quieras."
 
-EXPENSE_UNDERSTOOD = "Entendí: {monto} en {categoria}. " + TEST_MODE_NOTE
-EXPENSES_UNDERSTOOD = "Entendí {n} gastos:\n{lista}\nTotal: {total}. " + TEST_MODE_NOTE
-EXPENSE_LINE = "• {monto} en {categoria}"
-CONFIRM_ONE_AMOUNT = "¿Fueron {monto}? Escríbeme el monto para estar seguro."
-CONFIRM_MANY_AMOUNTS = "No estoy seguro del monto: ¿fueron {opciones}? Escríbeme el monto correcto."
+# --- Dudas: el bot pregunta antes de guardar (todavía no recuerda la pregunta: se pide repetir) ---
+CONFIRM_ONE_AMOUNT = "No te entendí bien el monto: ¿fueron {monto}? Si es así, repíteme el gasto con el monto."
+CONFIRM_MANY_AMOUNTS = "No estoy seguro del monto: ¿fueron {opciones}? Repíteme el gasto con el monto correcto."
 CONFIRM_MANY_TOTALS = "No me cuadran las cuentas: ¿en total fueron {opciones}? Repíteme cada gasto con su precio."
-ASK_AMOUNT = "¿Y cuánto te costó? Dime el monto, por ejemplo «cinco lucas» o «mil quinientos»."
+ASK_AMOUNT = "¿Y cuánto te costó? Repíteme el gasto con el monto, por ejemplo «buseta, dos mil»."
 ASK_ITEM_AMOUNT = "¿Y cuánto te costó lo de «{pendiente}»? Repíteme los gastos, cada uno con su precio."
-ASK_CATEGORY = "Entendí {monto}, pero ¿en qué se te fue? Cuéntame un poquito más."
+ASK_CATEGORY = "Entendí {monto}, pero ¿en qué se te fue? Repíteme el gasto diciendo en qué fue."
 TOO_MANY_EXPENSES = "¡Uy, son muchos gastos juntos! Mándamelos de a 5 como máximo por mensaje."
-WEEKLY_TOTAL_SOON = "Pronto te podré decir cuánto llevas esta semana. " + TEST_MODE_NOTE
-CORRECTION_SOON = "Entendí que lo corriges a {monto}. Pronto podré hacer correcciones. " + TEST_MODE_NOTE
-DELETE_SOON = "Pronto podrás borrar tus datos desde aquí. Por ahora no tengo nada tuyo guardado."
-HELP = "Soy FinIA y te ayudo a anotar tus gastos. Mándame una nota de voz o escríbeme qué compraste y cuánto. " + EXAMPLE
+
+# --- Correcciones ---
+CORRECTED = "Listo, lo corregí: {lista}. Llevas {total} esta semana."
+CORRECTION_AMBIGUOUS = (
+    "Tu último mensaje tenía varios gastos ({lista}). ¿Cuál corrijo? "
+    "Dime cuál y el monto correcto, por ejemplo: «no, lo de {categoria} fue…»."
+)
+NOTHING_TO_CORRECT = "Todavía no tienes gastos anotados para corregir. Cuéntame uno cuando quieras."
+
+# --- Borrado de datos ---
+DELETE_CONFIRM = (
+    "¿Seguro que quieres borrar todos tus gastos y datos? No se pueden recuperar.\n"
+    "Responde SÍ para borrar o NO para cancelar."
+)
+DELETED = "Listo, borré todos tus datos. Si quieres volver a usarme, escríbeme cuando quieras."
+DELETE_CANCELLED = "Listo, no borré nada. Tus gastos siguen guardados."
+
+# --- Otros ---
+HELP = (
+    "Soy FinIA y te ayudo a anotar tus gastos. Mándame una nota de voz o escríbeme qué compraste "
+    "y cuánto. " + EXAMPLE + "\nTambién puedes preguntarme «¿cuánto llevo esta semana?», corregir "
+    "tu último gasto o pedirme «borra mis datos»."
+)
 OFF_TOPIC = "Yo solo te ayudo a anotar tus gastos. " + EXAMPLE
 NOT_UNDERSTOOD = "Uy, no te entendí bien. ¿Me lo repites? " + EXAMPLE
 
@@ -34,11 +83,35 @@ def format_cop(amount: int) -> str:
     return "$" + f"{amount:,}".replace(",", ".")
 
 
+def expenses_saved(gastos: Sequence[ExpenseLine], week_total: int) -> str:
+    """«Anoté $5.000 en Comida y antojos. Llevas $32.000 esta semana.» (o la lista si son varios)."""
+    total = format_cop(week_total)
+    if len(gastos) == 1:
+        monto, categoria = gastos[0]
+        return EXPENSE_SAVED.format(monto=format_cop(monto), categoria=categoria, total=total)
+    lista = "\n".join(f"• {format_cop(monto)} en {categoria}" for monto, categoria in gastos)
+    return EXPENSES_SAVED.format(n=len(gastos), lista=lista, total=total)
+
+
+def week_summary(totals: Sequence[CategoryTotal]) -> str:
+    """Resumen de la semana por categoría, en el orden recibido (de mayor a menor)."""
+    if not totals:
+        return WEEK_EMPTY
+    lista = "\n".join(f"• {categoria}: {format_cop(total)}" for categoria, total in totals)
+    return WEEK_SUMMARY.format(total=format_cop(sum(total for _, total in totals)), lista=lista)
+
+
+def corrected(gastos: Sequence[ExpenseLine], week_total: int) -> str:
+    return CORRECTED.format(lista=_join(_describe(gastos), "y"), total=format_cop(week_total))
+
+
+def correction_ambiguous(candidatos: Sequence[ExpenseLine]) -> str:
+    return CORRECTION_AMBIGUOUS.format(lista=_join(_describe(candidatos), "y"), categoria=candidatos[0][1])
+
+
 def reply_for_decision(decision: RouterDecision) -> str:
-    """Convierte la decisión del Intent Router en el texto que se envía por WhatsApp."""
+    """Respuestas que no necesitan la base de datos: dudas, ayuda y temas fuera de lugar."""
     action = decision.action
-    if action == "guardar_gasto" and decision.gastos:
-        return _expenses_text(decision)
     if action == "confirmar_monto":
         return _confirm_amount_text(decision)
     if action == "pedir_monto":
@@ -47,13 +120,6 @@ def reply_for_decision(decision: RouterDecision) -> str:
         return ASK_CATEGORY.format(monto=format_cop(decision.monto_cop))
     if action == "demasiados_gastos":
         return TOO_MANY_EXPENSES
-    if action == "consultar_acumulado":
-        return WEEKLY_TOTAL_SOON
-    if action == "corregir" and decision.gastos:
-        amounts = [format_cop(g.monto_cop) for g in decision.gastos if g.monto_cop is not None]
-        return CORRECTION_SOON.format(monto=_join_options(amounts, "y"))
-    if action == "confirmar_borrado":
-        return DELETE_SOON
     if action == "ayuda":
         return HELP
     if action == "otro":
@@ -61,30 +127,24 @@ def reply_for_decision(decision: RouterDecision) -> str:
     return NOT_UNDERSTOOD
 
 
-def _expenses_text(decision: RouterDecision) -> str:
-    """Un gasto: «Entendí: $5.000 en Comida y antojos». Varios: lista con viñetas y total."""
-    gastos = decision.gastos
-    if len(gastos) == 1:
-        return EXPENSE_UNDERSTOOD.format(monto=format_cop(gastos[0].monto_cop or 0), categoria=gastos[0].categoria)
-    lines = [EXPENSE_LINE.format(monto=format_cop(g.monto_cop or 0), categoria=g.categoria) for g in gastos]
-    total = sum(g.monto_cop or 0 for g in gastos)
-    return EXPENSES_UNDERSTOOD.format(n=len(gastos), lista="\n".join(lines), total=format_cop(total))
-
-
 def _confirm_amount_text(decision: RouterDecision) -> str:
-    """Pregunta por el monto: una opción («¿Fueron $5.000?») o varias («¿$4.000 o $3.000?»)."""
+    """Pregunta por el monto: una opción («¿fueron $5.000?») o varias («¿$4.000 o $3.000?»)."""
     candidatos = decision.candidatos
     if not candidatos:
         return ASK_AMOUNT
     if len(candidatos) == 1:
         return CONFIRM_ONE_AMOUNT.format(monto=format_cop(candidatos[0]))
-    options = _join_options([format_cop(amount) for amount in candidatos])
+    options = _join([format_cop(amount) for amount in candidatos], "o")
     several = decision.extraction is not None and len(decision.extraction.gastos) > 1
     return (CONFIRM_MANY_TOTALS if several else CONFIRM_MANY_AMOUNTS).format(opciones=options)
 
 
-def _join_options(items: list[str], conjunction: str = "o") -> str:
-    """["$1", "$2", "$3"] -> "$1, $2 o $3" (o con "y" si se pide)."""
+def _describe(gastos: Sequence[ExpenseLine]) -> list[str]:
+    return [f"{format_cop(monto)} en {categoria}" for monto, categoria in gastos]
+
+
+def _join(items: list[str], conjunction: str) -> str:
+    """["a", "b", "c"] -> "a, b y c"."""
     if len(items) <= 1:
         return "".join(items)
     return ", ".join(items[:-1]) + f" {conjunction} " + items[-1]

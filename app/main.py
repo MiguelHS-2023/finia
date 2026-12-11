@@ -3,23 +3,21 @@
 import hmac
 import json
 import logging
-import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import BackgroundTasks, FastAPI, Query, Request, Response
 from fastapi.responses import PlainTextResponse
 
-from app import messages
+from sqlalchemy import Engine
+
+from app import db
 from app.config import Settings, load_settings
-from app.idempotency import SeenMessageIds
-from app.intent_router import RouterDecision, route
-from app.stt import SttError, transcribe_media
+from app.conversation import handle_message
+from app.privacy import hash_message_id
 from app.whatsapp import IncomingMessage, parse_webhook, send_text, verify_signature
 
 logger = logging.getLogger(__name__)
-
-seen_message_ids = SeenMessageIds()
 
 
 class HideQueryStringFilter(logging.Filter):
@@ -49,11 +47,13 @@ def configure_app_logging() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """Al arrancar, carga y valida la configuración; si falta algo, la app no inicia."""
+    """Al arrancar, carga y valida la configuración y abre la base de datos; si falta algo, no inicia."""
     logging.getLogger("uvicorn.access").addFilter(HideQueryStringFilter())
     configure_app_logging()
     app.state.settings = load_settings()
+    app.state.engine = db.create_db_engine(app.state.settings.database_url)
     yield
+    app.state.engine.dispose()
 
 
 app = FastAPI(title="FinIA", lifespan=lifespan)
@@ -86,6 +86,7 @@ def verify_webhook(
 async def receive_webhook(request: Request, background_tasks: BackgroundTasks) -> Response:
     """Recibe mensajes de Meta: valida la firma, responde 200 de inmediato y procesa en segundo plano."""
     settings: Settings = request.app.state.settings
+    engine: Engine = request.app.state.engine
     raw_body = await request.body()
 
     signature = request.headers.get("X-Hub-Signature-256")
@@ -109,25 +110,20 @@ async def receive_webhook(request: Request, background_tasks: BackgroundTasks) -
         logger.warning("Mensaje descartado: %s", reason)
 
     for message in parsed.messages:
-        if not seen_message_ids.check_and_add(message.message_id):
+        # Idempotencia: si Meta reenvía un mensaje que ya recibimos, se ignora.
+        if not db.mark_message_processed(engine, hash_message_id(message.message_id, settings.phone_hash_key)):
             logger.info("Mensaje repetido ignorado: %s", message.log_id)
             continue
-        background_tasks.add_task(process_message, message, settings)
+        background_tasks.add_task(process_message, message, settings, engine)
 
     return PlainTextResponse("ok")
 
 
-async def process_message(message: IncomingMessage, settings: Settings) -> None:
-    """Procesa un mensaje en segundo plano: texto o audio -> Intent Router -> respuesta."""
+async def process_message(message: IncomingMessage, settings: Settings, engine: Engine) -> None:
+    """Procesa un mensaje en segundo plano y envía la respuesta. Nunca deja escapar una excepción."""
     try:
         logger.info("Procesando mensaje %s de tipo %s", message.log_id, message.type)
-        started = time.perf_counter()
-        if message.type == "text" and message.text:
-            reply = await reply_for_text(message.text, message, settings, started)
-        elif message.type == "audio" and message.media_id:
-            reply = await reply_for_audio(message, settings, started)
-        else:
-            reply = messages.UNSUPPORTED_TYPE
+        reply = await handle_message(message, settings, engine)
         sent = await send_text(message.reply_address, reply, settings)
         if sent:
             logger.info("Respuesta enviada para el mensaje %s", message.log_id)
@@ -135,45 +131,3 @@ async def process_message(message: IncomingMessage, settings: Settings) -> None:
             logger.warning("No se pudo enviar la respuesta para el mensaje %s", message.log_id)
     except Exception:  # nunca dejamos que un error tumbe el servidor
         logger.exception("Error procesando el mensaje %s", message.log_id)
-
-
-async def reply_for_audio(message: IncomingMessage, settings: Settings, started: float) -> str:
-    """Transcribe la nota de voz y la pasa al Intent Router. Registra tiempos, nunca el texto."""
-    try:
-        result = await transcribe_media(message.media_id or "", settings)
-    except SttError as error:
-        logger.warning("No se pudo transcribir el mensaje %s: %s", message.log_id, error)
-        return messages.AUDIO_FAILED
-    logger.info(
-        "Audio %s transcrito: t_descarga=%.2fs t_convert=%.2fs t_stt=%.2fs",
-        message.log_id, result.t_descarga, result.t_convert, result.t_stt,
-    )
-    if not result.text:
-        return messages.AUDIO_EMPTY
-    # En pruebas mostramos lo que escuchó Whisper para detectar errores de voz.
-    heard = messages.HEARD_AUDIO.format(text=result.text)
-    return heard + "\n" + await reply_for_text(result.text, message, settings, started)
-
-
-async def reply_for_text(text: str, message: IncomingMessage, settings: Settings, started: float) -> str:
-    """Pasa el texto por el Intent Router, registra la decisión y arma la respuesta."""
-    decision = await route(text, settings)
-    log_decision(message, decision, time.perf_counter() - started)
-    return messages.reply_for_decision(decision)
-
-
-def log_decision(message: IncomingMessage, decision: RouterDecision, t_total: float) -> None:
-    """Registra la decisión como JSON. Solo campos estructurados: nunca el texto ni la descripción."""
-    extraction = decision.extraction
-    summary = {
-        "intent": extraction.intent if extraction else None,
-        "accion": decision.action,
-        "gastos_llm": [{"monto_cop": g.monto_cop, "categoria": g.categoria} for g in extraction.gastos]
-        if extraction else [],
-        "monto_cop": decision.monto_cop,
-        "candidatos": list(decision.candidatos),
-        "motivo": decision.motivo,
-        "t_llm": round(decision.t_llm, 2),
-        "t_total": round(t_total, 2),
-    }
-    logger.info("Decisión %s: %s", message.log_id, json.dumps(summary, ensure_ascii=False))
