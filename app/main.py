@@ -9,13 +9,15 @@ from contextlib import asynccontextmanager
 from fastapi import BackgroundTasks, FastAPI, Query, Request, Response
 from fastapi.responses import PlainTextResponse
 
+from sqlalchemy import Engine
+
+from app import db
 from app.config import Settings, load_settings
-from app.idempotency import SeenMessageIds
-from app.whatsapp import IncomingMessage, parse_incoming_messages, send_text, verify_signature
+from app.conversation import handle_message
+from app.privacy import hash_message_id
+from app.whatsapp import IncomingMessage, parse_webhook, send_text, verify_signature
 
 logger = logging.getLogger(__name__)
-
-seen_message_ids = SeenMessageIds()
 
 
 class HideQueryStringFilter(logging.Filter):
@@ -45,11 +47,13 @@ def configure_app_logging() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """Al arrancar, carga y valida la configuración; si falta algo, la app no inicia."""
+    """Al arrancar, carga y valida la configuración y abre la base de datos; si falta algo, no inicia."""
     logging.getLogger("uvicorn.access").addFilter(HideQueryStringFilter())
     configure_app_logging()
     app.state.settings = load_settings()
+    app.state.engine = db.create_db_engine(app.state.settings.database_url)
     yield
+    app.state.engine.dispose()
 
 
 app = FastAPI(title="FinIA", lifespan=lifespan)
@@ -82,6 +86,7 @@ def verify_webhook(
 async def receive_webhook(request: Request, background_tasks: BackgroundTasks) -> Response:
     """Recibe mensajes de Meta: valida la firma, responde 200 de inmediato y procesa en segundo plano."""
     settings: Settings = request.app.state.settings
+    engine: Engine = request.app.state.engine
     raw_body = await request.body()
 
     signature = request.headers.get("X-Hub-Signature-256")
@@ -96,26 +101,30 @@ async def receive_webhook(request: Request, background_tasks: BackgroundTasks) -
         logger.warning("Webhook con JSON inválido; se ignora")
         return PlainTextResponse("ok")
 
-    for message in parse_incoming_messages(payload):
-        if not seen_message_ids.check_and_add(message.message_id):
+    parsed = parse_webhook(payload)
+    logger.info(
+        "Webhook: %d mensaje(s), %d estado(s), %d descartado(s)",
+        len(parsed.messages), parsed.statuses, len(parsed.skipped),
+    )
+    for reason in parsed.skipped:
+        logger.warning("Mensaje descartado: %s", reason)
+
+    for message in parsed.messages:
+        # Idempotencia: si Meta reenvía un mensaje que ya recibimos, se ignora.
+        if not db.mark_message_processed(engine, hash_message_id(message.message_id, settings.phone_hash_key)):
             logger.info("Mensaje repetido ignorado: %s", message.log_id)
             continue
-        background_tasks.add_task(process_message, message, settings)
+        background_tasks.add_task(process_message, message, settings, engine)
 
     return PlainTextResponse("ok")
 
 
-async def process_message(message: IncomingMessage, settings: Settings) -> None:
-    """Procesa un mensaje en segundo plano. Fase 3: responde con un eco."""
+async def process_message(message: IncomingMessage, settings: Settings, engine: Engine) -> None:
+    """Procesa un mensaje en segundo plano y envía la respuesta. Nunca deja escapar una excepción."""
     try:
         logger.info("Procesando mensaje %s de tipo %s", message.log_id, message.type)
-        if message.type == "text" and message.text:
-            reply = f"Eco: {message.text}"
-        elif message.type == "audio" and message.media_id:
-            reply = "Recibí tu nota de voz 🎙️ Pronto la voy a poder escuchar."
-        else:
-            reply = "Por ahora solo entiendo mensajes de texto y notas de voz."
-        sent = await send_text(message.phone, reply, settings)
+        reply = await handle_message(message, settings, engine)
+        sent = await send_text(message.reply_address, reply, settings)
         if sent:
             logger.info("Respuesta enviada para el mensaje %s", message.log_id)
         else:

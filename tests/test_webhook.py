@@ -1,4 +1,7 @@
-"""Pruebas de las rutas GET y POST /webhook de app/main.py."""
+"""Pruebas de las rutas GET y POST /webhook de app/main.py.
+
+El flujo de conversación (handle_message) se simula aquí; se prueba en test_conversation.py.
+"""
 
 import hashlib
 import hmac
@@ -8,25 +11,32 @@ import pytest
 from fastapi.testclient import TestClient
 
 import app.main as main
-from app.idempotency import SeenMessageIds
+from app import db
 
 FAKE_PHONE = "573000000000"
 
 
 @pytest.fixture
 def client(fake_settings, monkeypatch):
-    """Cliente de prueba con configuración ficticia y send_text simulado."""
+    """Cliente de prueba: configuración ficticia, base en memoria, conversación y envío simulados."""
     sent: list[tuple[str, str]] = []
+    handled: list[str] = []
+
+    async def fake_handle_message(message, settings, engine) -> str:
+        handled.append(message.message_id)
+        return "respuesta de prueba"
 
     async def fake_send_text(to: str, body: str, settings, client=None) -> bool:
         sent.append((to, body))
         return True
 
+    monkeypatch.setattr(main, "handle_message", fake_handle_message)
     monkeypatch.setattr(main, "send_text", fake_send_text)
-    monkeypatch.setattr(main, "seen_message_ids", SeenMessageIds())
     main.app.state.settings = fake_settings
+    main.app.state.engine = db.create_db_engine("sqlite://")
     test_client = TestClient(main.app)  # sin "with": no ejecuta load_settings() ni lee .env
     test_client.sent = sent
+    test_client.handled = handled
     return test_client
 
 
@@ -75,23 +85,36 @@ def test_access_log_filter_hides_query_string() -> None:
 
 # --- POST /webhook ---
 
-def test_text_message_gets_echo(client) -> None:
+def test_message_is_handled_and_answered(client) -> None:
     response = post_signed(client, payload_with(text_msg(body="un tinto")))
     assert response.status_code == 200
-    assert client.sent == [(FAKE_PHONE, "Eco: un tinto")]
-
-
-def test_audio_message_gets_reply(client) -> None:
-    audio = {"from": FAKE_PHONE, "id": "wamid.A1", "type": "audio", "audio": {"id": "MEDIA1", "voice": True}}
-    post_signed(client, payload_with(audio))
-    assert len(client.sent) == 1
-    assert "nota de voz" in client.sent[0][1]
+    assert client.handled == ["wamid.T1"]
+    assert client.sent == [(FAKE_PHONE, "respuesta de prueba")]
 
 
 def test_duplicate_message_is_processed_once(client) -> None:
     post_signed(client, payload_with(text_msg("wamid.REPETIDO")))
     post_signed(client, payload_with(text_msg("wamid.REPETIDO")))
     assert len(client.sent) == 1
+
+
+def test_processed_message_ids_are_stored_hashed(client) -> None:
+    from sqlmodel import Session, select
+    post_signed(client, payload_with(text_msg("wamid.GUARDADO")))
+    with Session(main.app.state.engine) as session:
+        stored = [row.msg_hash for row in session.exec(select(db.ProcessedMessage)).all()]
+    assert len(stored) == 1
+    assert "wamid" not in stored[0] and len(stored[0]) == 64
+
+
+def test_handler_error_does_not_crash_webhook(client, monkeypatch) -> None:
+    async def broken_handler(message, settings, engine):
+        raise RuntimeError("falla inesperada")
+
+    monkeypatch.setattr(main, "handle_message", broken_handler)
+    response = post_signed(client, payload_with(text_msg()))
+    assert response.status_code == 200
+    assert client.sent == []
 
 
 def test_bad_signature_is_rejected(client) -> None:
@@ -117,4 +140,3 @@ def test_status_only_payload_returns_200_without_reply(client) -> None:
     payload = {"entry": [{"changes": [{"value": {"statuses": [{"id": "wamid.S", "status": "read"}]}}]}]}
     assert post_signed(client, payload).status_code == 200
     assert client.sent == []
-

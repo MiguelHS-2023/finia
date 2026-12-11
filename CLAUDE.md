@@ -23,7 +23,7 @@ Se miden contra un **Ground Truth propio de 150 audios** con habla y jerga de **
 
 ### Alcance
 
-- **Incluido (MVP):** voz y texto en WhatsApp, transcripción, extracción de monto y categoría, acumulado semanal, consentimiento, corrección conversacional, borrado de datos.
+- **Incluido (MVP):** voz y texto en WhatsApp, transcripción, extracción de **uno o varios gastos por mensaje** (monto y categoría de cada uno), acumulado semanal, consentimiento, corrección conversacional, borrado de datos.
 - **Excluido (no lo implementes salvo que el usuario lo pida):** visión por computadora (fotos de despensa), análisis de sentimientos, integración con bancos o billeteras (Nequi, Daviplata), forecasting, entrenamiento de modelos propios.
 
 ## 2. Perfil del usuario y forma de trabajar
@@ -87,7 +87,7 @@ DATABASE_URL=sqlite:///./finia.db
   - El prompt de sistema es **fijo**; el texto del usuario va solo como dato entre delimitadores.
   - El LLM responde **solo JSON**, con temperatura 0, validado con `pydantic`. Si no valida, se descarta.
   - La salida del LLM **nunca ejecuta acciones por sí misma**: solo rellena campos que Python valida.
-  - El monto debe ser un entero entre 100 y 5.000.000 COP; si no, el bot pide confirmación antes de guardar.
+  - Cada monto debe ser un entero entre 100 y 5.000.000 COP; si no, el bot pide confirmación antes de guardar.
 - No uses `eval`, `exec` ni construyas SQL concatenando texto; usa el ORM (SQLModel) con consultas parametrizadas.
 - No agregues dependencias sin explicar para qué sirven; fíjalas en `requirements.txt`.
 
@@ -99,7 +99,7 @@ DATABASE_URL=sqlite:///./finia.db
 | Canal | WhatsApp Cloud API de Meta (número de prueba / sandbox) |
 | Túnel en desarrollo | ngrok |
 | Voz a texto | Whisper large-v3 vía Groq (`language="es"`, parámetro `prompt` con vocabulario colombiano) |
-| Extracción | Un modelo Llama en Groq, salida JSON (verificar nombre vigente del modelo) |
+| Extracción | `openai/gpt-oss-120b` en Groq, salida JSON estricta (`json_schema`), `reasoning_effort=low`. Decisión del 2026-12-10: la cuenta de Groq no tiene acceso a modelos Llama de chat. Plan gratuito: 8.000 tokens/min (~4 extracciones/min) |
 | Base de datos | SQLite + SQLModel (migrable a Postgres) |
 | Monitoreo | Weights & Biases (`wandb`) |
 | Evaluación | `jiwer` (WER), `scikit-learn` (accuracy, F1), `pandas` |
@@ -119,6 +119,7 @@ finia/
     db.py              # modelos y consultas
     privacy.py         # HMAC del teléfono, consentimiento
     messages.py        # textos del bot
+    conversation.py    # flujo: consentimiento -> router -> base de datos
   eval/
     ground_truth.csv   # 150 audios etiquetados (40 dev + 110 prueba final)
     audios/            # (no subir a Git)
@@ -135,14 +136,20 @@ finia/
 - Los montos se manejan como **enteros en COP**, sin decimales.
 - La semana va de **lunes a domingo**, con zona horaria **America/Bogota**.
 - **Tono del bot:** corto, cálido, en español colombiano cotidiano, **sin jerga financiera**. Si hay duda (monto o categoría dudosa), pregunta antes de guardar.
-- **Doble verificación de montos:** un parser determinista en Python corre en paralelo al LLM; si discrepan, se pide confirmación.
+- **Doble verificación de montos:** un parser determinista en Python corre en paralelo al LLM; si la suma de los montos del LLM no coincide con la suma de los montos del parser, se pide confirmación.
+- **Varios gastos por mensaje** (decisión del 2026-12-11, para no obligar al usuario a mandar un audio por gasto):
+  - El LLM devuelve una lista `gastos`; cada gasto tiene `monto_cop`, `categoria` y `descripcion`.
+  - Un gasto por cada precio dicho: «un tinto de mil y una empanada de dos mil» son 2 gastos; «un tinto y una empanada por cinco lucas» es 1 gasto.
+  - Máximo **5 gastos** por mensaje; si hay más, el bot pide dividirlo.
+  - **Todo o nada:** si algún gasto tiene monto o categoría dudosa, no se guarda ninguno y el bot pregunta primero.
+  - Las correcciones se aplican al último mensaje; si tenía varios gastos y no está claro cuál se corrige, el bot pregunta.
 
 ## 6. Evaluación
 
 - **Ground Truth propio:** 150 audios de habla y jerga de Barranquilla, grabados por los dos desarrolladores como notas de voz de WhatsApp (formato `ogg/opus`), con al menos 25 % con ruido (calle, bus, casa). Sirven **solo para medir**, no para entrenar.
-- **Columnas de `ground_truth.csv`:** `audio_id, archivo, hablante_id, ruido, conjunto, texto_hablado, monto_cop, categoria, intent`. `texto_hablado` es lo que realmente se dijo; `conjunto` es `dev` o `test`.
-- **Reparto:** **40 audios de desarrollo** (para ajustar prompt, few-shot y parser) y **110 de prueba final** (al menos 12 frases por categoría). **No ajustes el sistema con los audios de prueba final** ni los uses para depurar; las métricas reportadas salen solo de ellos.
-- **`eval/run_eval.py`** debe usar **el mismo pipeline de producción** y reportar, por separado para `dev` y `test`: WER normalizado (minúsculas, sin puntuación, números escritos de una sola forma, con `jiwer`), accuracy de monto (coincidencia exacta), accuracy y F1 macro de categoría, accuracy de intención y latencia media/p50/p95. Cada accuracy lleva intervalo de confianza del 95 %. Desglosa por hablante y por ruido, y guarda la matriz de confusión y un CSV de errores.
+- **Columnas de `ground_truth.csv`:** `audio_id, archivo, hablante_id, ruido, conjunto, texto_hablado, monto_cop, categoria, intent`. `texto_hablado` es lo que realmente se dijo; `conjunto` es `dev` o `test`. Si el audio tiene varios gastos, `monto_cop` y `categoria` llevan los valores separados por `|` y en el mismo orden (ej.: `3700|2500` y `Transporte|Comida y antojos`).
+- **Reparto:** **40 audios de desarrollo** (para ajustar prompt, few-shot y parser) y **110 de prueba final** (al menos 12 gastos por categoría). Mezcla propuesta: ~70 % audios de un gasto y ~30 % de varios gastos (2 a 5); los desarrolladores pueden ajustar el porcentaje. **No ajustes el sistema con los audios de prueba final** ni los uses para depurar; las métricas reportadas salen solo de ellos.
+- **`eval/run_eval.py`** debe usar **el mismo pipeline de producción** y reportar, por separado para `dev` y `test`: WER normalizado (minúsculas, sin puntuación, números escritos de una sola forma, con `jiwer`), accuracy de monto (un audio acierta solo si todos sus montos coinciden exactamente), accuracy y F1 macro de categoría (por gasto, emparejando cada gasto esperado con el predicho del mismo monto; un gasto sin pareja cuenta como error), accuracy de intención y latencia media/p50/p95. Cada accuracy lleva intervalo de confianza del 95 %. Desglosa por hablante, por ruido y por audios de un gasto vs. varios gastos, y guarda la matriz de confusión y un CSV de errores.
 - **Separar errores de voz y de extracción:** corre el extractor dos veces, con la transcripción de Whisper y con `texto_hablado` (transcripción literal). Si falla solo con Whisper, el error es de voz; si falla con ambas, es de extracción. Marca cada error en el CSV.
 - Respeta los límites de la capa gratuita de Groq (aprox. 20 solicitudes/min para Whisper; verificar valores vigentes). Ejecuta en tandas con pausas.
 - **Limitaciones que deben quedar escritas en el informe:** son 2 hablantes de Barranquilla; no se evalúa diversidad por edad, género u otras regiones. No uses datasets públicos de audio por ahora.
@@ -188,13 +195,13 @@ python eval/run_eval.py
 
 Actualiza esta lista a medida que avance el trabajo (marca con `x`).
 
-- [ ] Fase 0: cuentas, instalación y entorno
-- [ ] Fase 1: conceptos mínimos
+- [x] Fase 0: cuentas, instalación y entorno
+- [x] Fase 1: conceptos mínimos
 - [x] Fase 2: esqueleto FastAPI (`/health`)
 - [x] Fase 3: WhatsApp conectado (el bot responde "Eco")
-- [ ] Fase 4: audio a texto
-- [ ] Fase 5: extracción con LLM + Intent Router
-- [ ] Fase 6: base de datos, consentimiento, acumulados, correcciones
+- [x] Fase 4: audio a texto
+- [x] Fase 5: extracción con LLM + Intent Router
+- [x] Fase 6: base de datos, consentimiento, acumulados, correcciones
 - [ ] Fase 7: Ground Truth de 150 audios propios
 - [ ] Fase 8: evaluación y ajuste
 - [ ] Fase 9: monitoreo en W&B
