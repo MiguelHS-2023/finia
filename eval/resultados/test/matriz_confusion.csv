@@ -1,0 +1,10 @@
+esperada \ predicha,Transporte,Comida y antojos,Mercado,Servicios del hogar,Recargas y datos,Salud,Ocio,Deudas y fiado,Otros,(sin categoría),(sin pareja)
+Transporte,17,0,0,0,0,0,0,0,1,0,1
+Comida y antojos,0,20,0,0,0,0,0,0,0,0,0
+Mercado,0,4,9,0,0,0,0,0,0,0,1
+Servicios del hogar,0,0,0,18,0,0,0,0,0,0,1
+Recargas y datos,0,0,0,0,14,0,0,0,0,0,1
+Salud,0,1,0,0,0,11,0,0,1,0,1
+Ocio,0,0,0,1,0,0,12,0,0,0,1
+Deudas y fiado,0,0,0,0,1,0,0,11,2,0,1
+Otros,0,0,1,0,1,0,0,0,10,0,2

@@ -458,6 +458,8 @@ def write_outputs(records: list[dict], conjunto: str, partial: bool, api_calls: 
     pd.DataFrame(error_rows(records), columns=error_columns).to_csv(out_dir / "errores.csv", index=False, encoding="utf-8")
     confusion_table(records).to_csv(out_dir / "matriz_confusion.csv", encoding="utf-8")
     pd.DataFrame([_flatten(r) for r in records]).to_csv(out_dir / "predicciones.csv", index=False, encoding="utf-8")
+    # Detalle completo por audio: lo lee eval/graficas.py sin volver a llamar a Groq.
+    (out_dir / "registros.json").write_text(json.dumps(records, ensure_ascii=False, indent=1), encoding="utf-8")
     return out_dir
 
 
