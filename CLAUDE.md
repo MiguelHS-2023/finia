@@ -99,7 +99,7 @@ DATABASE_URL=sqlite:///./finia.db
 | Canal | WhatsApp Cloud API de Meta (número de prueba / sandbox) |
 | Túnel en desarrollo | ngrok |
 | Voz a texto | Whisper large-v3 vía Groq (`language="es"`, parámetro `prompt` con vocabulario colombiano) |
-| Extracción | `openai/gpt-oss-120b` en Groq, salida JSON estricta (`json_schema`), `reasoning_effort=low`. Decisión del 2026-12-10: la cuenta de Groq no tiene acceso a modelos Llama de chat. Plan gratuito: 8.000 tokens/min (~4 extracciones/min) |
+| Extracción | `openai/gpt-oss-120b` en Groq, salida JSON estricta (`json_schema`), `reasoning_effort=low`. Decisión del 2026-12-10: la cuenta de Groq no tiene acceso a modelos Llama de chat. Plan gratuito: 8.000 tokens/min; cada extracción gasta ~2.400 tokens (medido el 2026-12-12), o sea ~3 extracciones/min |
 | Base de datos | SQLite + SQLModel (migrable a Postgres) |
 | Monitoreo | Weights & Biases (`wandb`) |
 | Evaluación | `jiwer` (WER), `scikit-learn` (accuracy, F1), `pandas` |

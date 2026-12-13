@@ -26,3 +26,6 @@ wandb/
 
 # Guion de grabación del Ground Truth (documento de trabajo, no se sube)
 FinIA*Guion*.docx
+
+# Caché de respuestas de Groq de la evaluación (se regenera con eval/run_eval.py)
+eval/resultados/cache/
