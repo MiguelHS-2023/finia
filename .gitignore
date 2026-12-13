@@ -23,3 +23,6 @@ eval/audios/*
 
 # Weights & Biases
 wandb/
+
+# Guion de grabación del Ground Truth (documento de trabajo, no se sube)
+FinIA*Guion*.docx
