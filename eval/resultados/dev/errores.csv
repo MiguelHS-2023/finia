@@ -1,0 +1,4 @@
+audio_id,conjunto,hablante_id,ruido,tipo,metrica,esperado,predicho_whisper,predicho_literal,origen,accion_router,texto_hablado,transcripcion_whisper,stt_error
+A027,dev,H1,calle,varios gastos,monto,10000|40000,10000|140000,10000|40000,voz,guardar_gasto,La cancha de fútbol me costó diez mil y la entrada al concierto cuarenta mil.,"La cancha de fútbol me costó diez mil y la entrada, 140 mil.",
+A027,dev,H1,calle,varios gastos,categoria,Ocio,(sin pareja),Ocio,voz,guardar_gasto,La cancha de fútbol me costó diez mil y la entrada al concierto cuarenta mil.,"La cancha de fútbol me costó diez mil y la entrada, 140 mil.",
+A038,dev,H2,no,sin gasto,intencion,ayuda,otro,ayuda,voz,otro,¿Qué puedo hacer con este bot?,¿Qué puedo hacer con este voto?,
