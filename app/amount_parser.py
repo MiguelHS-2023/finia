@@ -36,6 +36,8 @@ THOUSAND_WORDS = {"mil", "luca", "lucas"}  # «luca» = mil pesos
 MILLION_WORDS = {"millon", "millones", "palo", "palos"}  # «palo» = un millón
 HALF_WORDS = {"medio", "media"}  # solo cuenta antes de palo/millón: «medio palo»
 CURRENCY_WORDS = {"peso", "pesos"}
+# «un»/«una» solo siguen un número si después viene mil o millón («doscientos un mil»).
+ARTICLE_WORDS = {"un", "una"}
 
 # Por debajo de esto no es un monto: suele ser un artículo o una cantidad («un tinto», «dos empanadas»).
 MIN_AMOUNT_VALUE = 100
@@ -96,6 +98,8 @@ def parse_amounts(text: str) -> list[int]:
         elif token in NUMBER_WORDS:
             if span.active and span.last_word in UNITS and token in UNITS:
                 close_span()  # «uno dos» no forma un número
+            elif span.active and token in ARTICLE_WORDS and next_token not in THOUSAND_WORDS | MILLION_WORDS:
+                close_span()  # «dos mil quinientos, un tinto»: ese «un» es un artículo, no parte del número
             span.current += NUMBER_WORDS[token]
             span.active = True
         elif token == "y" and span.active and span.last_word in TENS and next_token in UNITS:
