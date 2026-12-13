@@ -203,7 +203,7 @@ Actualiza esta lista a medida que avance el trabajo (marca con `x`).
 - [x] Fase 5: extracción con LLM + Intent Router
 - [x] Fase 6: base de datos, consentimiento, acumulados, correcciones
 - [x] Fase 7: Ground Truth de 150 audios propios
-- [ ] Fase 8: evaluación y ajuste
+- [x] Fase 8: evaluación y ajuste
 - [ ] Fase 9: monitoreo en W&B
 - [ ] Fase 10: despliegue
 - [ ] Fase 11: cierre (README y resultados de la evaluación)
