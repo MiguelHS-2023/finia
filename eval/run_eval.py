@@ -50,6 +50,7 @@ from app.nlp import (  # noqa: E402
     CATEGORIES, LLM_MODEL, LLM_REASONING_EFFORT, RESPONSE_SCHEMA, SYSTEM_PROMPT, Extraction, LlmResult, extract,
 )
 from app.stt import STT_LANGUAGE, STT_MODEL, VOCABULARY_PROMPT, SttError, transcribe_audio  # noqa: E402
+from eval import produccion  # noqa: E402
 from eval.metrics import (  # noqa: E402
     NO_CATEGORY, NO_INTENT, NO_MATCH, amounts_match, bootstrap_interval, corpus_wer, macro_f1,
     pair_categories, percentile, wilson_interval,
@@ -462,12 +463,75 @@ def write_outputs(records: list[dict], conjunto: str, partial: bool, api_calls: 
     out_dir = RESULTS_DIR / (f"{conjunto}_parcial" if partial else conjunto)
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "reporte.md").write_text(build_report(records, conjunto, partial, api_calls), encoding="utf-8")
+    if conjunto == "test" and not partial:
+        update_final_report(records, out_dir / "reporte.md")
     pd.DataFrame(error_rows(records), columns=ERROR_COLUMNS).to_csv(out_dir / "errores.csv", index=False, encoding="utf-8")
     confusion_table(records).to_csv(out_dir / "matriz_confusion.csv", encoding="utf-8")
     pd.DataFrame([_flatten(r) for r in records]).to_csv(out_dir / "predicciones.csv", index=False, encoding="utf-8")
     # Detalle completo por audio: lo lee eval/graficas.py sin volver a llamar a Groq.
     (out_dir / "registros.json").write_text(json.dumps(records, ensure_ascii=False, indent=1), encoding="utf-8")
     return out_dir
+
+
+# Gráficas recomendadas para la sustentación (las genera eval/graficas.py en eval/resultados/graficas/).
+PRESENTATION_CHARTS = [
+    ("resumen_metas.png", "Las 4 metas del proyecto y si se cumplen (diapositiva de resultados)."),
+    ("test/02_matriz_confusion.png", "Qué categorías se confunden entre sí."),
+    ("test/07_origen_errores.png", "Errores de voz (Whisper) vs. de extracción (LLM)."),
+    ("test/06_whisper_vs_literal.png", "Cuánto pierde el sistema por los errores de Whisper."),
+    ("test/05_desglose_hablante_ruido_tipo.png", "Robustez: por hablante, con ruido y con varios gastos."),
+    ("00_desarrollo_vs_prueba_final.png", "El sistema no quedó sobreajustado a los audios de desarrollo."),
+    ("produccion/01_tiempos_vs_meta.png", "Registro y extremo a extremo frente a las metas de 10 s y 25 s."),
+    ("produccion/03_desglose_del_tiempo.png", "A dónde se va el tiempo de cada mensaje."),
+    ("produccion/04_tiempo_segun_gastos.png", "Varios gastos por mensaje casi no aumentan el tiempo."),
+    ("produccion/05_respuesta_del_bot.png", "Cuándo guarda directo y cuándo pregunta antes de guardar."),
+]
+
+
+def final_summary(records: list[dict], production: pd.DataFrame | None) -> str:
+    """Resumen de las 4 metas del proyecto: calidad (110 audios de prueba) y tiempos (mensajes reales en W&B)."""
+    s = summarize(records, "whisper")
+    lines = ["## Resumen de las metas del proyecto", "",
+             "| Meta | Objetivo | Resultado | IC 95 % | Muestra | ¿Cumple? |", "|---|---|---|---|---|---|"]
+    doubts = []
+    for label, key, goal in (("Precisión en captura de montos", "monto", GOAL_AMOUNT),
+                             ("F1 macro de categoría", "f1", GOAL_F1)):
+        value, ic = s[key]["valor"], s[key]["ic"]
+        lines.append(f"| {label} | ≥ {goal * 100:.0f} % | {_pct(value)} | {_ic(ic)} | {len(records)} audios de "
+                     f"prueba | {_yes(value >= goal)} |")
+        if value >= goal > ic[0]:
+            doubts.append(f"«{label}»")
+    if production is None:
+        lines.append("| Tiempo de registro y extremo a extremo | < 10 s y < 25 s | pendiente | — | — | — |")
+        lines += ["", "Falta medir los tiempos con mensajes reales: corre `python eval/produccion.py`."]
+    else:
+        for row in produccion.time_goal_rows(production):
+            st = row["stats"]
+            lines.append(f"| {row['meta']} | {row['objetivo']} | {_sec(st['media'])} (p95 {_sec(st['p95'])}) | "
+                         f"[{_sec(st['ic'][0])} – {_sec(st['ic'][1])}] | {st['n']} mensajes reales | "
+                         f"{_yes(row['cumple'])} |")
+    if doubts:
+        lines += ["", f"En {' y '.join(doubts)} el resultado supera la meta, pero el límite inferior del IC 95 % "
+                      "queda por debajo: con esta muestra no se puede descartar que el valor real esté "
+                      "ligeramente bajo la meta."]
+    lines += ["", "Fuentes: calidad = 110 audios de prueba final (abajo); tiempos = mensajes reales por WhatsApp "
+                  "registrados en W&B (sección «Monitoreo en producción»). El «tiempo de procesamiento» de la "
+                  "tabla siguiente es solo Whisper + LLM y no reemplaza al tiempo de registro.",
+              "", "### Gráficas para la sustentación", "",
+              "En `eval/resultados/graficas/` (se generan con `python eval/graficas.py`):", ""]
+    lines += [f"- `{name}`: {why}" for name, why in PRESENTATION_CHARTS]
+    return "\n".join(lines)
+
+
+def update_final_report(records: list[dict], report_path: Path) -> None:
+    """Agrega al reporte de prueba final el resumen de las 4 metas y la sección de producción (si hay datos)."""
+    production = produccion.load_messages()
+    text = report_path.read_text(encoding="utf-8")
+    text = produccion.replace_block(text, "resumen", final_summary(records, production), "## Objetivo vs. resultado")
+    if production is not None:
+        section = produccion.production_section(production, produccion.load_run_info())
+        text = produccion.replace_block(text, "produccion", section, "## Limitaciones")
+    report_path.write_text(text, encoding="utf-8")
 
 
 def _flatten(r: dict) -> dict:

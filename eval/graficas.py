@@ -1,6 +1,8 @@
 """Gráficas (PNG) y tablas (CSV) para el informe y la presentación, a partir de los resultados de run_eval.py.
 
 Lee eval/resultados/<conjunto>/registros.json (no llama a Groq) y escribe en eval/resultados/graficas/<conjunto>/.
+Si existe eval/resultados/produccion/mensajes.csv (lo crea eval/produccion.py), también dibuja los tiempos
+de los mensajes reales en eval/resultados/graficas/produccion/ y el resumen de las 4 metas.
 
 Uso (desde la raíz del proyecto):
   python eval/graficas.py                  # todos los conjuntos que ya tengan resultados
@@ -28,7 +30,9 @@ import matplotlib.pyplot as plt  # noqa: E402
 import pandas as pd  # noqa: E402
 from matplotlib.colors import LinearSegmentedColormap  # noqa: E402
 
+from app.monitoring import GOAL_EXTREMO_SECONDS, GOAL_REGISTRO_SECONDS  # noqa: E402
 from app.nlp import CATEGORIES  # noqa: E402
+from eval import produccion  # noqa: E402
 from eval.metrics import percentile, wilson_interval  # noqa: E402
 from eval.run_eval import (  # noqa: E402
     GOAL_AMOUNT, GOAL_F1, GOAL_LATENCY_SECONDS, RESULTS_DIR, confusion_table, error_rows, score, summarize,
@@ -36,6 +40,7 @@ from eval.run_eval import (  # noqa: E402
 
 # Paleta (modo claro) — ver la guía de visualización: orden fijo, nunca reciclado.
 BLUE, ORANGE, AQUA = "#257de0", "#f47230", "#00b894"
+YELLOW, MAGENTA = "#f2a600", "#ee7fac"  # posiciones 4 y 5 de la misma paleta (solo en el desglose del tiempo)
 TEXT, MUTED, GRID, SURFACE = "#191919", "#666666", "#e5e5e5", "#ffffff"
 GOOD_TEXT, BAD_TEXT = "#006c10", "#dc3c3d"
 SEQUENTIAL = LinearSegmentedColormap.from_list(
@@ -493,6 +498,202 @@ def chart_dev_vs_test(dev: list[dict], test: list[dict], out_dir: Path) -> Path:
 
 
 # ---------------------------------------------------------------------------
+# Producción: mensajes reales registrados en W&B (eval/produccion.py)
+# ---------------------------------------------------------------------------
+
+
+def _time_panel(ax, stats: dict, goal: float, title: str) -> None:
+    """Media (con IC 95 %) y p95 frente a una meta en segundos."""
+    values = [stats["media"], stats["p95"]]
+    ax.bar(["Media", "p95"], values, width=0.5, color=BLUE)
+    low, high = stats["ic"]
+    ax.errorbar([0], [stats["media"]], yerr=[[stats["media"] - low], [high - stats["media"]]], fmt="none",
+                ecolor=TEXT, elinewidth=1.5, capsize=8)
+    ax.axhline(goal, color=MUTED, linestyle="--", linewidth=2)
+    ax.text(1.3, goal, f"meta < {goal:.0f} s", va="bottom", ha="right", fontsize=12, color=MUTED)
+    for x, top, value in ((0, high, stats["media"]), (1, stats["p95"], stats["p95"])):
+        ax.text(x, top + goal * 0.02, sec(value), ha="center", va="bottom", fontsize=13, color=TEXT)
+    ax.set_ylim(0, goal * 1.15)
+    ax.set_ylabel("segundos")
+    ax.set_title(title)
+
+
+def chart_prod_goals(df: pd.DataFrame, out_dir: Path) -> Path:
+    stats = produccion.time_stats(produccion.measured(df))
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=WIDE)
+    _time_panel(ax1, stats["registro"], GOAL_REGISTRO_SECONDS, "Tiempo de registro\n(webhook → respuesta)")
+    _time_panel(ax2, stats["extremo"], GOAL_EXTREMO_SECONDS, "Extremo a extremo\n(usuario envía → respuesta)")
+    n = stats["registro"]["n"]
+    fig.suptitle(f"Tiempos con mensajes reales frente a las metas ({n} mensajes)", fontsize=20,
+                 fontweight="bold", x=0.01, ha="left")
+    _note(fig, f"Cumplen la meta de registro {stats['registro']['cumplen']} de {n} mensajes y la de extremo a "
+               f"extremo {stats['extremo']['cumplen']} de {stats['extremo']['n']}. Barra negra: IC 95 % de la "
+               "media (bootstrap). Fuente: Weights & Biases.")
+    fig.tight_layout()
+    return _save(fig, out_dir, "01_tiempos_vs_meta")
+
+
+def chart_prod_timeline(df: pd.DataFrame, out_dir: Path) -> Path:
+    m = produccion.measured(df).reset_index(drop=True)
+    x = range(1, len(m) + 1)
+    fig, ax = plt.subplots(figsize=WIDE)
+    ax.plot(x, m["t_extremo"], color=ORANGE, linewidth=2, marker="o", markersize=5, label="Extremo a extremo")
+    ax.plot(x, m["t_total"], color=BLUE, linewidth=2, marker="o", markersize=5, label="Registro")
+    for goal, name in ((GOAL_REGISTRO_SECONDS, "meta de registro"), (GOAL_EXTREMO_SECONDS, "meta de extremo a extremo")):
+        ax.axhline(goal, color=MUTED, linestyle="--", linewidth=2)
+        ax.text(len(m), goal, f"{name}: {goal:.0f} s", va="bottom", ha="right", fontsize=12, color=MUTED)
+    ax.set_ylim(0, GOAL_EXTREMO_SECONDS * 1.12)
+    ax.set_xlim(0.5, len(m) + 0.5)
+    ax.set_xlabel("Mensaje (en el orden en que llegó)")
+    ax.set_ylabel("segundos")
+    ax.legend(loc="center right")
+    ax.set_title("Tiempo de cada mensaje real")
+    _note(fig, "Cada punto es un mensaje de WhatsApp. Todos quedan muy por debajo de las dos metas.")
+    fig.tight_layout()
+    return _save(fig, out_dir, "02_tiempo_por_mensaje")
+
+
+def chart_prod_stages(df: pd.DataFrame, out_dir: Path) -> Path:
+    m = produccion.measured(df)
+    voz = m[m["tipo"] == "audio"]
+    rows = [(name, g) for name, g in (("Texto", m[m["tipo"] == "text"]), ("Voz, 1 gasto", voz[voz["n_gastos"] == 1]),
+                                      ("Voz, 2 a 5 gastos", voz[voz["n_gastos"] >= 2])) if not g.empty]
+    colors = [MUTED, BLUE, ORANGE, AQUA, YELLOW]
+    fig, ax = plt.subplots(figsize=WIDE)
+    for i, (name, g) in enumerate(rows):
+        left = 0.0
+        stages = produccion.stage_means(g)
+        for (stage, value), color in zip(stages.items(), colors):
+            ax.barh(i, value, left=left, height=0.55, color=color, edgecolor=SURFACE, linewidth=2,
+                    label=stage if i == 0 else None)
+            if value >= 0.45:
+                ax.text(left + value / 2, i, f"{value:.1f}".replace(".", ","), ha="center", va="center",
+                        fontsize=12, color=SURFACE if color == MUTED else TEXT)
+            left += value
+        ax.text(left + 0.1, i, f"{sec(left)}  (n={len(g)})", va="center", fontsize=13, fontweight="bold")
+    ax.set_yticks(range(len(rows)), [name for name, _ in rows])
+    ax.invert_yaxis()
+    ax.set_xlim(0, max(8.0, ax.get_xlim()[1] * 1.15))
+    ax.set_xlabel("segundos (promedio)")
+    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.14), ncol=3, fontsize=12)
+    ax.grid(axis="y", visible=False)
+    ax.set_title("A dónde se va el tiempo de cada mensaje")
+    _note(fig, "Suma = tiempo de extremo a extremo. «Meta → servidor»: el viaje por Meta y ngrok. "
+               "Los textos no tienen descarga ni Whisper. Números dentro de las barras: segundos.")
+    fig.tight_layout()
+    return _save(fig, out_dir, "03_desglose_del_tiempo")
+
+
+def chart_prod_by_expenses(df: pd.DataFrame, out_dir: Path) -> Path:
+    m = produccion.measured(df)
+    voz = m[(m["tipo"] == "audio") & (m["n_gastos"] >= 1)]
+    counts = sorted(voz["n_gastos"].astype(int).unique())
+    fig, ax = plt.subplots(figsize=WIDE)
+    for k in counts:
+        values = voz[voz["n_gastos"] == k]["t_total"].tolist()
+        jitter = [k + ((i % 7) - 3) * 0.04 for i in range(len(values))]
+        ax.scatter(jitter, values, s=60, color=BLUE, edgecolor=SURFACE, linewidth=1.5, zorder=3)
+        avg = sum(values) / len(values)
+        ax.plot([k - 0.25, k + 0.25], [avg, avg], color=TEXT, linewidth=2.5, zorder=4)
+        ax.text(k + 0.28, avg, f"media {sec(avg)}", ha="left", va="center", fontsize=12, color=TEXT)
+        ax.text(k, 0.3, f"n={len(values)}", ha="center", fontsize=12, color=MUTED)
+    ax.axhline(GOAL_REGISTRO_SECONDS, color=MUTED, linestyle="--", linewidth=2)
+    ax.text(counts[-1] + 0.4, GOAL_REGISTRO_SECONDS, "meta < 10 s", va="bottom", ha="right", fontsize=12, color=MUTED)
+    ax.set_xticks(counts, [f"{k} gasto{'s' if k > 1 else ''}" for k in counts])
+    ax.set_xlim(counts[0] - 0.5, counts[-1] + 0.9)
+    ax.set_ylim(0, GOAL_REGISTRO_SECONDS * 1.15)
+    ax.set_ylabel("Tiempo de registro (segundos)")
+    ax.set_title("Tiempo de registro según cuántos gastos trae la nota de voz")
+    _note(fig, "Cada punto es una nota de voz; la raya negra es la media del grupo. Decir varios gastos en un "
+               "solo audio agrega menos de un segundo.")
+    fig.tight_layout()
+    return _save(fig, out_dir, "04_tiempo_segun_gastos")
+
+
+def _horizontal_counts(series: pd.Series, title: str, xlabel: str, note: str, out_dir: Path, name: str) -> Path:
+    total = int(series.sum())
+    fig, ax = plt.subplots(figsize=WIDE)
+    bars = ax.barh(range(len(series)), series.values, height=0.6, color=BLUE)
+    for bar, value in zip(bars, series.values):
+        ax.text(bar.get_width() + total * 0.005, bar.get_y() + bar.get_height() / 2,
+                f"{value} ({value / total * 100:.0f} %)".replace(".", ","), va="center", fontsize=13)
+    ax.set_yticks(range(len(series)), series.index)
+    ax.invert_yaxis()
+    ax.set_xlim(0, series.max() * 1.2)
+    ax.set_xlabel(xlabel)
+    ax.grid(axis="y", visible=False)
+    ax.set_title(title)
+    _note(fig, note)
+    fig.tight_layout()
+    return _save(fig, out_dir, name)
+
+
+def chart_prod_actions(df: pd.DataFrame, out_dir: Path) -> Path:
+    m = produccion.measured(df)
+    return _horizontal_counts(
+        produccion.action_counts(m), f"Qué respondió el bot ({len(m)} mensajes reales)", "Mensajes",
+        "Si el monto o la categoría son dudosos, el bot pregunta antes de guardar (regla de «todo o nada»).",
+        out_dir, "05_respuesta_del_bot")
+
+
+def chart_prod_categories(df: pd.DataFrame, out_dir: Path) -> Path:
+    counts = produccion.category_counts(produccion.measured(df))
+    return _horizontal_counts(
+        counts, f"Gastos guardados por categoría ({int(counts.sum())} gastos)", "Gastos",
+        "Uso en producción con datos ficticios; no mide precisión (no hay etiqueta correcta en producción).",
+        out_dir, "06_gastos_por_categoria")
+
+
+PRODUCTION_CHARTS = (chart_prod_goals, chart_prod_timeline, chart_prod_stages, chart_prod_by_expenses,
+                     chart_prod_actions, chart_prod_categories)
+
+
+def chart_summary(test: list[dict], production: pd.DataFrame, out_dir: Path) -> Path:
+    """Una diapositiva: las 4 metas del proyecto (calidad con los 110 audios; tiempos con mensajes reales)."""
+    s = summarize(test, "whisper")
+    times = produccion.time_stats(produccion.measured(production))
+    fig, axes = plt.subplots(1, 4, figsize=WIDE)
+    panels = [
+        ("Montos", s["monto"]["valor"] * 100, s["monto"]["ic"], GOAL_AMOUNT * 100, "≥", "%", pct),
+        ("F1 categoría", s["f1"]["valor"] * 100, s["f1"]["ic"], GOAL_F1 * 100, "≥", "%", pct),
+        ("Registro", times["registro"]["media"], times["registro"]["ic"], GOAL_REGISTRO_SECONDS, "<", "s", sec),
+        ("Extremo a extremo", times["extremo"]["media"], times["extremo"]["ic"], GOAL_EXTREMO_SECONDS, "<", "s", sec),
+    ]
+    met = 0
+    for ax, (label, value, ic, goal, sign, unit, fmt) in zip(axes, panels):
+        is_pct = unit == "%"
+        low, high = (ic[0] * 100, ic[1] * 100) if is_pct else ic
+        ok = value >= goal if sign == "≥" else value < goal
+        met += ok
+        ax.bar([0], [value], width=0.6, color=BLUE, yerr=[[value - low], [high - value]], capsize=8,
+               error_kw={"ecolor": TEXT, "elinewidth": 1.5})
+        ax.axhline(goal, color=MUTED, linestyle="--", linewidth=2)
+        ax.text(0, value * 0.5, fmt(value / 100 if is_pct else value), ha="center", va="center", fontsize=15,
+                fontweight="bold", color=SURFACE)
+        ax.set_ylim(0, 105 if is_pct else goal * 1.2)
+        ax.set_xticks([])
+        ax.set_ylabel("%" if is_pct else "segundos")
+        ax.set_title(f"{label}\nmeta {sign} {goal:.0f} {unit}", fontsize=14)
+        ax.text(0.5, -0.08, "✓ Cumple" if ok else "✗ No cumple", transform=ax.transAxes, ha="center", va="top",
+                fontsize=14, fontweight="bold", color=GOOD_TEXT if ok else BAD_TEXT)
+    fig.suptitle(f"FinIA: {met} de 4 metas cumplidas", fontsize=20, fontweight="bold", x=0.01, ha="left")
+    _note(fig, f"Montos y F1: {len(test)} audios de prueba final (Whisper + LLM). Tiempos: media de "
+               f"{times['registro']['n']} mensajes reales por WhatsApp (W&B). Línea punteada: meta. Barras negras: IC 95 %.")
+    fig.tight_layout()
+    return _save(fig, out_dir, "resumen_metas")
+
+
+def generate_production(out_root: Path) -> list[Path]:
+    df = produccion.load_messages()
+    if df is None:
+        return []
+    paths = [chart(df, out_root / "produccion") for chart in PRODUCTION_CHARTS]
+    if (RESULTS_DIR / "test" / "registros.json").exists():
+        paths.append(chart_summary(load_records("test"), df, out_root))
+    return paths
+
+
+# ---------------------------------------------------------------------------
 # Programa principal
 # ---------------------------------------------------------------------------
 
@@ -524,6 +725,8 @@ def main(argv: list[str] | None = None) -> None:
         paths += generate(conjunto, out_root)
     if {"dev", "test"} <= set(available) and args.conjunto == "ambos":
         paths.append(chart_dev_vs_test(load_records("dev"), load_records("test"), out_root))
+    if args.conjunto == "ambos":
+        paths += generate_production(out_root)
     print(f"Se generaron {len(paths)} archivos en {out_root.relative_to(ROOT)}:")
     for path in paths:
         print("  ", path.relative_to(out_root))

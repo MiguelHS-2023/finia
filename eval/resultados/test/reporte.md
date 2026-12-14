@@ -2,6 +2,36 @@
 
 Generado: 2026-12-13 00:40 (America/Bogota). Whisper: `whisper-large-v3` (config 35c0fee96e07). LLM: `openai/gpt-oss-120b` (prompt 5ba6127b3c33). Llamadas nuevas a Groq: 110 de voz, 146 de extracción.
 
+<!-- inicio:resumen -->
+## Resumen de las metas del proyecto
+
+| Meta | Objetivo | Resultado | IC 95 % | Muestra | ¿Cumple? |
+|---|---|---|---|---|---|
+| Precisión en captura de montos | ≥ 85 % | 90,9 % | [83,6 % – 95,1 %] | 110 audios de prueba | ✅ Sí |
+| F1 macro de categoría | ≥ 80 % | 86,6 % | [79,6 % – 92,4 %] | 110 audios de prueba | ✅ Sí |
+| Tiempo de registro (media) | < 10 s | 3,86 s (p95 5,31 s) | [3,62 s – 4,09 s] | 57 mensajes reales | ✅ Sí |
+| Latencia de extremo a extremo (media) | < 25 s | 6,15 s (p95 7,69 s) | [5,82 s – 6,45 s] | 57 mensajes reales | ✅ Sí |
+
+En «Precisión en captura de montos» y «F1 macro de categoría» el resultado supera la meta, pero el límite inferior del IC 95 % queda por debajo: con esta muestra no se puede descartar que el valor real esté ligeramente bajo la meta.
+
+Fuentes: calidad = 110 audios de prueba final (abajo); tiempos = mensajes reales por WhatsApp registrados en W&B (sección «Monitoreo en producción»). El «tiempo de procesamiento» de la tabla siguiente es solo Whisper + LLM y no reemplaza al tiempo de registro.
+
+### Gráficas para la sustentación
+
+En `eval/resultados/graficas/` (se generan con `python eval/graficas.py`):
+
+- `resumen_metas.png`: Las 4 metas del proyecto y si se cumplen (diapositiva de resultados).
+- `test/02_matriz_confusion.png`: Qué categorías se confunden entre sí.
+- `test/07_origen_errores.png`: Errores de voz (Whisper) vs. de extracción (LLM).
+- `test/06_whisper_vs_literal.png`: Cuánto pierde el sistema por los errores de Whisper.
+- `test/05_desglose_hablante_ruido_tipo.png`: Robustez: por hablante, con ruido y con varios gastos.
+- `00_desarrollo_vs_prueba_final.png`: El sistema no quedó sobreajustado a los audios de desarrollo.
+- `produccion/01_tiempos_vs_meta.png`: Registro y extremo a extremo frente a las metas de 10 s y 25 s.
+- `produccion/03_desglose_del_tiempo.png`: A dónde se va el tiempo de cada mensaje.
+- `produccion/04_tiempo_segun_gastos.png`: Varios gastos por mensaje casi no aumentan el tiempo.
+- `produccion/05_respuesta_del_bot.png`: Cuándo guarda directo y cuándo pregunta antes de guardar.
+<!-- fin:resumen -->
+
 ## Objetivo vs. resultado
 
 | Meta (CLAUDE.md) | Objetivo | Resultado | IC 95 % | ¿Cumple? |
@@ -67,6 +97,75 @@ Voz = falla con Whisper pero acierta con la transcripción literal. Extracción 
 | Monto (audios) | 9 | 9 | 0 |
 | Categoría (gastos) | 22 | 12 | 10 |
 | Intención (audios) | 1 | 1 | 0 |
+
+<!-- inicio:produccion -->
+## Monitoreo en producción (W&B)
+
+Mensajes reales enviados por WhatsApp con datos ficticios, registrados en Weights & Biases (`produccion-2026-12-14 12:07`). Cuentan 57 de 57 mensajes: los que pasaron por todo el flujo (Whisper o texto → LLM → base de datos) y cuya respuesta Meta aceptó.
+
+- **Tiempo de registro** (`t_total`): desde que el webhook llega al servidor hasta que Meta acepta la respuesta.
+- **Latencia de extremo a extremo** (`t_extremo`): desde que el usuario envía el mensaje (hora que pone Meta en el webhook) hasta que Meta acepta la respuesta.
+
+### Tiempos frente a las metas
+
+| Grupo | Mensajes | Registro: media [IC 95 %] | p95 | máx. | Extremo a extremo: media [IC 95 %] | p95 | máx. |
+|---|---|---|---|---|---|---|---|
+| Todos los mensajes | 57 | 3,86 s [3,62 s – 4,09 s] | 5,31 s | 6,35 s | 6,15 s [5,82 s – 6,45 s] | 7,69 s | 8,55 s |
+| Notas de voz | 49 | 4,15 s [3,99 s – 4,33 s] | 5,33 s | 6,35 s | 6,56 s [6,37 s – 6,76 s] | 7,76 s | 8,55 s |
+| Textos | 8 | 2,06 s [1,83 s – 2,43 s] | 2,82 s | 3,20 s | 3,67 s [3,22 s – 4,43 s] | 5,24 s | 6,10 s |
+| Voz con 1 gasto | 34 | 4,01 s [3,87 s – 4,18 s] | 4,73 s | 5,40 s | 6,41 s [6,22 s – 6,62 s] | 7,47 s | 7,65 s |
+| Voz con 2 a 5 gastos | 10 | 4,64 s [4,23 s – 5,16 s] | 5,90 s | 6,35 s | 7,20 s [6,79 s – 7,66 s] | 8,27 s | 8,55 s |
+
+Cumplen la meta de registro (< 10 s): 57 de 57 mensajes. Cumplen la de extremo a extremo (< 25 s): 57 de 57.
+
+### A dónde se va el tiempo (notas de voz, promedio)
+
+| Tramo | Segundos | % del extremo a extremo |
+|---|---|---|
+| Meta → servidor | 2,40 s | 37 % |
+| Descarga del audio | 1,35 s | 21 % |
+| Whisper (voz a texto) | 0,60 s | 9 % |
+| LLM (monto y categoría) | 1,02 s | 16 % |
+| Respuesta y base de datos | 1,17 s | 18 % |
+
+«Meta → servidor» es la diferencia entre extremo a extremo y registro: el viaje del mensaje por Meta y ngrok (incluye hasta 1 s porque Meta da la hora en segundos enteros).
+
+### Qué respondió el bot
+
+| Respuesta | Mensajes | % |
+|---|---|---|
+| Guardó el gasto directamente | 45 | 78,9 % |
+| Pidió confirmar el monto | 4 | 7,0 % |
+| Respondió el acumulado | 3 | 5,3 % |
+| Otra respuesta (ayuda, otro) | 2 | 3,5 % |
+| Pidió la categoría | 2 | 3,5 % |
+| Corrigió el último gasto | 1 | 1,8 % |
+
+Gastos por mensaje (mensajes con al menos un gasto): 1 gasto: 39, 2 gastos: 1, 3 gastos: 5, 4 gastos: 1, 5 gastos: 3.
+
+### Gastos guardados por categoría
+
+| Categoría | Gastos | % |
+|---|---|---|
+| Comida y antojos | 25 | 35,2 % |
+| Transporte | 13 | 18,3 % |
+| Otros | 9 | 12,7 % |
+| Ocio | 7 | 9,9 % |
+| Deudas y fiado | 5 | 7,0 % |
+| Servicios del hogar | 5 | 7,0 % |
+| Salud | 4 | 5,6 % |
+| Recargas y datos | 2 | 2,8 % |
+| Mercado | 1 | 1,4 % |
+
+En producción no hay etiqueta correcta: estos conteos muestran el uso, no la precisión (la precisión sale de los 110 audios de prueba).
+
+### Limitaciones de la medición de tiempos
+
+- El tiempo termina cuando Meta acepta la respuesta; no incluye el último tramo hasta el celular.
+- Servidor local en un PC con ngrok; en Render o Railway los tiempos de red pueden cambiar.
+- Mensajes enviados de a uno, con pausas: no se midió el sistema con muchos usuarios a la vez (el plan gratuito de Groq permite ~3 extracciones por minuto).
+- `t_extremo` depende de que el reloj del PC esté sincronizado.
+<!-- fin:produccion -->
 
 ## Limitaciones
 
