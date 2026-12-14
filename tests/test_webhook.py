@@ -6,12 +6,14 @@ El flujo de conversación (handle_message) se simula aquí; se prueba en test_co
 import hashlib
 import hmac
 import json
+import time
 
 import pytest
 from fastapi.testclient import TestClient
 
 import app.main as main
 from app import db
+from app.monitoring import Monitor
 
 FAKE_PHONE = "573000000000"
 
@@ -22,7 +24,7 @@ def client(fake_settings, monkeypatch):
     sent: list[tuple[str, str]] = []
     handled: list[str] = []
 
-    async def fake_handle_message(message, settings, engine) -> str:
+    async def fake_handle_message(message, settings, engine, trace=None) -> str:
         handled.append(message.message_id)
         return "respuesta de prueba"
 
@@ -34,6 +36,7 @@ def client(fake_settings, monkeypatch):
     monkeypatch.setattr(main, "send_text", fake_send_text)
     main.app.state.settings = fake_settings
     main.app.state.engine = db.create_db_engine("sqlite://")
+    main.app.state.monitor = Monitor(None)  # sin W&B: solo acumula los tiempos en memoria
     test_client = TestClient(main.app)  # sin "with": no ejecuta load_settings() ni lee .env
     test_client.sent = sent
     test_client.handled = handled
@@ -108,7 +111,7 @@ def test_processed_message_ids_are_stored_hashed(client) -> None:
 
 
 def test_handler_error_does_not_crash_webhook(client, monkeypatch) -> None:
-    async def broken_handler(message, settings, engine):
+    async def broken_handler(*args):
         raise RuntimeError("falla inesperada")
 
     monkeypatch.setattr(main, "handle_message", broken_handler)
@@ -140,3 +143,26 @@ def test_status_only_payload_returns_200_without_reply(client) -> None:
     payload = {"entry": [{"changes": [{"value": {"statuses": [{"id": "wamid.S", "status": "read"}]}}]}]}
     assert post_signed(client, payload).status_code == 200
     assert client.sent == []
+
+
+# --- Medición de tiempos (Fase 9) ---
+
+def test_reply_times_are_measured(client, monkeypatch) -> None:
+    logged = []
+    monkeypatch.setattr(main.app.state.monitor, "log_message",
+                        lambda trace, enviado, log_id="": logged.append((trace, enviado)))
+    sent_at = int(time.time()) - 3  # el usuario lo envió hace 3 segundos
+    post_signed(client, payload_with({**text_msg(), "timestamp": str(sent_at)}))
+    [(trace, enviado)] = logged
+    assert enviado is True
+    assert trace.tipo == "text" and trace.sent_at == sent_at
+    assert 0 <= trace.t_total < 3  # registro: desde que llegó el webhook
+    assert 3 <= trace.t_extremo < 6  # extremo a extremo: desde que el usuario lo envió
+
+
+def test_message_without_timestamp_has_no_end_to_end_time(client, monkeypatch) -> None:
+    logged = []
+    monkeypatch.setattr(main.app.state.monitor, "log_message",
+                        lambda trace, enviado, log_id="": logged.append(trace))
+    post_signed(client, payload_with(text_msg()))
+    assert logged[0].t_total is not None and logged[0].t_extremo is None

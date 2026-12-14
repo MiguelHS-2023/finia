@@ -156,3 +156,67 @@ def test_route_text_retries_after_rate_limit(tmp_path: Path, monkeypatch: pytest
 def test_test_set_requires_explicit_confirmation() -> None:
     with pytest.raises(SystemExit, match="--confirmo-prueba-final"):
         run_eval.main(["--conjunto", "test"])
+
+
+# --- Weights & Biases (Fase 9) ---
+
+def test_wandb_metrics_flat_with_goals(records: list[dict]) -> None:
+    metrics = run_eval.wandb_metrics(records)
+    assert metrics["audios"] == len(records)
+    for key in ("whisper/monto", "whisper/f1_macro", "whisper/wer", "literal/monto",
+                "latencia/media", "latencia/p95", "cumple/monto", "cumple/f1", "cumple/procesamiento"):
+        assert key in metrics
+    assert all(isinstance(v, (int, float)) for v in metrics.values())
+
+
+def test_confusion_indices_match_classes(records: list[dict]) -> None:
+    y_true, y_pred = run_eval.confusion_indices(records)
+    assert len(y_true) == len(y_pred) > 0
+    classes = run_eval.CONFUSION_CLASSES
+    assert all(0 <= i < len(classes) for i in y_true + y_pred)
+    assert NO_MATCH in classes
+
+
+def test_log_to_wandb_builds_panels_offline(records: list[dict], monkeypatch: pytest.MonkeyPatch,
+                                            tmp_path: Path) -> None:
+    import wandb
+    monkeypatch.setenv("WANDB_MODE", "disabled")  # arma tablas y gráficos sin enviar nada
+    monkeypatch.setenv("WANDB_DIR", str(tmp_path))
+    logged: dict = {}
+    real_init = wandb.init
+
+    def spy_init(**kwargs):
+        run = real_init(**kwargs)
+        monkeypatch.setattr(run, "log", lambda data, **kw: logged.update(data))
+        return run
+
+    monkeypatch.setattr(wandb, "init", spy_init)
+    run_eval.log_to_wandb(records, "dev", partial=True)
+    assert {"panel/latencia_media_p95", "panel/matriz_confusion", "panel/latencia_histograma",
+            "tablas/errores", "tablas/matriz_confusion", "tablas/desglose"} <= set(logged)
+
+
+def test_log_to_wandb_failure_does_not_crash(records: list[dict], monkeypatch: pytest.MonkeyPatch) -> None:
+    import wandb
+
+    def broken_init(**kwargs):
+        raise RuntimeError("sin internet")
+
+    monkeypatch.setattr(wandb, "init", broken_init)
+    assert run_eval.log_to_wandb(records, "dev", partial=False) is None
+
+
+def test_wandb_flags_are_exclusive() -> None:
+    assert run_eval.parse_args(["--solo-wandb"]).solo_wandb
+    with pytest.raises(SystemExit):
+        run_eval.parse_args(["--solo-wandb", "--sin-wandb"])
+
+
+def test_solo_wandb_uploads_saved_test_results_without_confirmation(monkeypatch: pytest.MonkeyPatch,
+                                                                    records: list[dict]) -> None:
+    uploaded = []
+    monkeypatch.setattr(run_eval, "load_settings", lambda: None)
+    monkeypatch.setattr(run_eval, "load_saved_records", lambda conjunto: records)
+    monkeypatch.setattr(run_eval, "log_to_wandb", lambda recs, conjunto, partial: uploaded.append(conjunto))
+    run_eval.main(["--conjunto", "test", "--solo-wandb"])  # no llama a Groq, así que no pide confirmación
+    assert uploaded == ["test"]

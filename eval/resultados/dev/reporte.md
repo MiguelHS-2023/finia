@@ -8,9 +8,11 @@ Generado: 2026-12-13 00:41 (America/Bogota). Whisper: `whisper-large-v3` (config
 |---|---|---|---|---|
 | Precisión en captura de montos | ≥ 85 % | 97,1 % | [85,1 % – 99,5 %] | ✅ Sí |
 | F1 macro de categoría | ≥ 80 % | 98,8 % | [96,3 % – 100,0 %] | ✅ Sí |
-| Tiempo de registro (media) | < 10 s | 0,98 s | [0,93 s – 1,03 s] | ✅ Sí |
+| Tiempo de procesamiento (Whisper + LLM, media) | < 10 s | 0,98 s | [0,93 s – 1,03 s] | ✅ Sí |
 
 «¿Cumple?» compara la estimación puntual con la meta. Si el intervalo de confianza cruza la meta, con esta muestra no se puede afirmar con seguridad que se cumpla (ni que no).
+
+El tiempo de procesamiento no incluye la descarga desde Meta ni el envío por WhatsApp; la meta de < 10 s del tiempo de registro (webhook → respuesta) se mide con mensajes reales en W&B (Fase 9).
 
 ## Todas las métricas
 

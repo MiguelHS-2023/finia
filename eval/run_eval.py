@@ -10,6 +10,8 @@ Uso (desde la raíz del proyecto):
   python eval/run_eval.py                                   # desarrollo: 40 audios (por defecto)
   python eval/run_eval.py --limite 3                        # prueba rápida con 3 audios de desarrollo
   python eval/run_eval.py --conjunto test --confirmo-prueba-final   # SOLO al final del proyecto
+  python eval/run_eval.py --conjunto test --solo-wandb      # sube a W&B resultados ya guardados (sin Groq)
+  python eval/run_eval.py --sin-wandb                       # evalúa sin subir nada a W&B
 
 Regla del proyecto: el sistema se ajusta solo con los 40 audios de desarrollo. Los 110 de prueba
 final se corren una vez, al final, y de ellos salen las métricas que se reportan.
@@ -42,6 +44,7 @@ import pandas as pd  # noqa: E402
 
 from app.amount_parser import parse_amounts  # noqa: E402
 from app.config import Settings, load_settings  # noqa: E402
+from app.monitoring import WANDB_PROJECT, wandb_error_hint  # noqa: E402
 from app.intent_router import RouterDecision, decide, sanitize  # noqa: E402
 from app.nlp import (  # noqa: E402
     CATEGORIES, LLM_MODEL, LLM_REASONING_EFFORT, RESPONSE_SCHEMA, SYSTEM_PROMPT, Extraction, LlmResult, extract,
@@ -388,11 +391,13 @@ def build_report(records: list[dict], conjunto: str, partial: bool, api_calls: d
         f"{_yes(w['monto']['valor'] >= GOAL_AMOUNT)} |",
         f"| F1 macro de categoría | ≥ 80 % | {_pct(w['f1']['valor'])} | {_ic(w['f1']['ic'])} | "
         f"{_yes(w['f1']['valor'] >= GOAL_F1)} |",
-        f"| Tiempo de registro (media) | < 10 s | {_sec(lat['media'])} | [{_sec(lat['ic'][0])} – {_sec(lat['ic'][1])}] | "
+        f"| Tiempo de procesamiento (Whisper + LLM, media) | < 10 s | {_sec(lat['media'])} | [{_sec(lat['ic'][0])} – {_sec(lat['ic'][1])}] | "
         f"{_yes(lat['media'] < GOAL_LATENCY_SECONDS)} |",
         "",
         "«¿Cumple?» compara la estimación puntual con la meta. Si el intervalo de confianza cruza la meta, "
         "con esta muestra no se puede afirmar con seguridad que se cumpla (ni que no).",
+        "",
+        "El tiempo de procesamiento no incluye la descarga desde Meta ni el envío por WhatsApp; la meta de < 10 s del tiempo de registro (webhook → respuesta) se mide con mensajes reales en W&B (Fase 9).",
         "",
         "## Todas las métricas",
         "",
@@ -448,14 +453,16 @@ def build_report(records: list[dict], conjunto: str, partial: bool, api_calls: d
     return "\n".join(lines)
 
 
+ERROR_COLUMNS = ["audio_id", "conjunto", "hablante_id", "ruido", "tipo", "metrica", "esperado",
+                 "predicho_whisper", "predicho_literal", "origen", "accion_router", "texto_hablado",
+                 "transcripcion_whisper", "stt_error"]
+
+
 def write_outputs(records: list[dict], conjunto: str, partial: bool, api_calls: dict[str, int]) -> Path:
     out_dir = RESULTS_DIR / (f"{conjunto}_parcial" if partial else conjunto)
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "reporte.md").write_text(build_report(records, conjunto, partial, api_calls), encoding="utf-8")
-    error_columns = ["audio_id", "conjunto", "hablante_id", "ruido", "tipo", "metrica", "esperado",
-                     "predicho_whisper", "predicho_literal", "origen", "accion_router", "texto_hablado",
-                     "transcripcion_whisper", "stt_error"]
-    pd.DataFrame(error_rows(records), columns=error_columns).to_csv(out_dir / "errores.csv", index=False, encoding="utf-8")
+    pd.DataFrame(error_rows(records), columns=ERROR_COLUMNS).to_csv(out_dir / "errores.csv", index=False, encoding="utf-8")
     confusion_table(records).to_csv(out_dir / "matriz_confusion.csv", encoding="utf-8")
     pd.DataFrame([_flatten(r) for r in records]).to_csv(out_dir / "predicciones.csv", index=False, encoding="utf-8")
     # Detalle completo por audio: lo lee eval/graficas.py sin volver a llamar a Groq.
@@ -476,6 +483,125 @@ def _flatten(r: dict) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# Weights & Biases
+# ---------------------------------------------------------------------------
+# Los audios del Ground Truth son de los desarrolladores (no de usuarios reales), por eso la tabla de
+# errores sí lleva el texto hablado y la transcripción: sin ellos no se puede analizar cada error.
+
+CONFUSION_CLASSES = [*CATEGORIES, NO_CATEGORY, NO_MATCH]
+
+
+def wandb_metrics(records: list[dict]) -> dict[str, float]:
+    """Métricas finales en un diccionario plano (van al resumen del run de W&B)."""
+    out: dict[str, float] = {"audios": len(records)}
+    for path in ("whisper", "literal"):
+        s = summarize(records, path)
+        for name in ("monto", "categoria", "intent", "guardado_directo", "guardado_correcto"):
+            out[f"{path}/{name}"] = s[name]["valor"]
+            out[f"{path}/{name}_ic_bajo"], out[f"{path}/{name}_ic_alto"] = s[name]["ic"]
+        out[f"{path}/f1_macro"] = s["f1"]["valor"]
+        out[f"{path}/f1_macro_ic_bajo"], out[f"{path}/f1_macro_ic_alto"] = s["f1"]["ic"]
+        if path == "whisper":
+            lat = s["latencia"]
+            out["whisper/wer"] = s["wer"]
+            out["latencia/media"], out["latencia/p50"], out["latencia/p95"] = lat["media"], lat["p50"], lat["p95"]
+            out["latencia/ic_bajo"], out["latencia/ic_alto"] = lat["ic"]
+            out["cumple/monto"] = int(s["monto"]["valor"] >= GOAL_AMOUNT)
+            out["cumple/f1"] = int(s["f1"]["valor"] >= GOAL_F1)
+            out["cumple/procesamiento"] = int(lat["media"] < GOAL_LATENCY_SECONDS)
+    return out
+
+
+def confusion_indices(records: list[dict]) -> tuple[list[int], list[int]]:
+    """(esperadas, predichas) como posiciones en CONFUSION_CLASSES, como las pide wandb.plot.confusion_matrix."""
+    y_true, y_pred = [], []
+    for expected, predicted in (p for r in records for p in score(r, "whisper")["pares"]):
+        y_true.append(CONFUSION_CLASSES.index(expected))
+        y_pred.append(CONFUSION_CLASSES.index(predicted if predicted in CONFUSION_CLASSES else NO_MATCH))
+    return y_true, y_pred
+
+
+def breakdown_rows(records: list[dict]) -> list[list]:
+    """Desglose por hablante, ruido y tipo de audio (pipeline real con Whisper)."""
+    rows = []
+    for column in ("hablante_id", "ruido", "tipo"):
+        for group in sorted({r[column] for r in records}):
+            s = summarize([r for r in records if r[column] == group], "whisper")
+            rows.append([column, group, s["n"], s["wer"], s["monto"]["valor"], s["categoria"]["valor"],
+                         s["f1"]["valor"], s["intent"]["valor"], s["latencia"]["media"], s["latencia"]["p95"]])
+    return rows
+
+
+def log_to_wandb(records: list[dict], conjunto: str, partial: bool) -> str | None:
+    """Crea un run de W&B con las métricas, la tabla de errores, la matriz de confusión y la latencia.
+
+    Devuelve la URL del run, o None si W&B falló (los resultados locales ya están guardados).
+    """
+    import wandb
+
+    metrics = wandb_metrics(records)
+    try:
+        run = wandb.init(
+            project=WANDB_PROJECT, job_type="evaluacion",
+            name=f"eval-{conjunto}{'-parcial' if partial else ''}",
+            config={"conjunto": conjunto, "parcial": partial, "audios": len(records),
+                    "stt_model": STT_MODEL, "stt_config": STT_CONFIG_HASH,
+                    "llm_model": LLM_MODEL, "llm_config": LLM_CONFIG_HASH},
+            notes="Latencia = Whisper + LLM por audio (sin descarga desde Meta ni envío por WhatsApp).",
+            settings=wandb.Settings(silent=True),
+        )
+    except Exception as error:
+        logger.warning("No se pudo abrir W&B (%s); los resultados quedan solo en disco.%s",
+                       type(error).__name__, wandb_error_hint(error))
+        return None
+
+    try:
+        run.summary.update(metrics)
+        y_true, y_pred = confusion_indices(records)
+        latencies = [r["latencia"] for r in records if r["latencia"] is not None]
+        latency_table = wandb.Table(columns=["estadistico", "segundos"], data=[
+            ["media", metrics["latencia/media"]], ["p95", metrics["latencia/p95"]],
+            ["meta (10 s)", GOAL_LATENCY_SECONDS]])
+        quality_table = wandb.Table(columns=["metrica", "valor"], data=[
+            ["monto", metrics["whisper/monto"]], ["categoria", metrics["whisper/categoria"]],
+            ["f1 macro", metrics["whisper/f1_macro"]], ["intencion", metrics["whisper/intent"]],
+            ["wer", metrics["whisper/wer"]]])
+        confusion = confusion_table(records).reset_index()
+        run.log({
+            "panel/latencia_media_p95": wandb.plot.bar(
+                latency_table, "estadistico", "segundos", title="Tiempo de procesamiento (Whisper + LLM): media y p95 (s)"),
+            "panel/latencia_histograma": wandb.plot.histogram(
+                wandb.Table(columns=["segundos"], data=[[x] for x in latencies]), "segundos",
+                title="Latencia por audio (s)"),
+            "panel/matriz_confusion": wandb.plot.confusion_matrix(
+                y_true=y_true, preds=y_pred, class_names=CONFUSION_CLASSES,
+                title="Matriz de confusión de categorías (Whisper)"),
+            "panel/calidad": wandb.plot.bar(quality_table, "metrica", "valor", title="Métricas de calidad"),
+            "tablas/errores": wandb.Table(dataframe=pd.DataFrame(error_rows(records), columns=ERROR_COLUMNS)),
+            "tablas/matriz_confusion": wandb.Table(dataframe=confusion),
+            "tablas/desglose": wandb.Table(
+                columns=["dimension", "grupo", "audios", "wer", "monto", "categoria", "f1_macro", "intencion",
+                         "latencia_media", "latencia_p95"],
+                data=breakdown_rows(records)),
+        })
+        url = run.url
+    except Exception as error:
+        logger.warning("Falló el envío a W&B (%s)", type(error).__name__)
+        url = None
+    finally:
+        run.finish()
+    return url
+
+
+def load_saved_records(conjunto: str) -> list[dict]:
+    """Lee eval/resultados/<conjunto>/registros.json (lo escribió una corrida anterior)."""
+    path = RESULTS_DIR / conjunto / "registros.json"
+    if not path.exists():
+        raise SystemExit(f"No existe {path.relative_to(ROOT)}. Corre primero: python eval/run_eval.py --conjunto {conjunto}")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+# ---------------------------------------------------------------------------
 # Programa principal
 # ---------------------------------------------------------------------------
 
@@ -489,6 +615,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--limite", type=int, default=None, help="evalúa solo los primeros N audios (prueba rápida)")
     parser.add_argument("--stt-por-minuto", type=int, default=DEFAULT_STT_PER_MINUTE)
     parser.add_argument("--llm-por-minuto", type=int, default=DEFAULT_LLM_PER_MINUTE)
+    wandb_group = parser.add_mutually_exclusive_group()
+    wandb_group.add_argument("--sin-wandb", action="store_true", help="no sube los resultados a Weights & Biases")
+    wandb_group.add_argument("--solo-wandb", action="store_true",
+                             help="no llama a Groq: sube a W&B los resultados ya guardados en eval/resultados/<conjunto>")
     return parser.parse_args(argv)
 
 
@@ -521,17 +651,26 @@ def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
     if hasattr(sys.stdout, "reconfigure"):  # la consola de Windows no muestra «≥» ni emojis sin esto
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    if args.solo_wandb:  # no vuelve a evaluar: solo sube lo que ya está en disco
+        load_settings()  # carga WANDB_API_KEY desde .env (y valida que esté)
+        url = log_to_wandb(load_saved_records(args.conjunto), args.conjunto, partial=False)
+        print(f"Run de W&B: {url}" if url else "No se pudo subir a W&B (revisa el aviso de arriba).")
+        return
     if args.conjunto == "test" and not args.confirmo_prueba_final:
         raise SystemExit(
             "Los 110 audios de prueba final solo se corren al final, cuando el sistema ya no se va a ajustar.\n"
             "Si es el momento, repite el comando con --confirmo-prueba-final."
         )
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)  # no listar cada solicitud
     out_dir = asyncio.run(run(args))
     report = (out_dir / "reporte.md").read_text(encoding="utf-8")
     print("\n" + report.split("## Todas las métricas")[0].strip())
     print(f"\nReporte completo y CSV en: {out_dir.relative_to(ROOT)}")
+    if not args.sin_wandb:
+        records = json.loads((out_dir / "registros.json").read_text(encoding="utf-8"))
+        url = log_to_wandb(records, args.conjunto, partial=bool(args.limite))
+        print(f"Run de W&B: {url}" if url else "No se subió a W&B (revisa el aviso de arriba).")
 
 
 if __name__ == "__main__":

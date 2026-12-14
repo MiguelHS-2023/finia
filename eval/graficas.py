@@ -141,7 +141,7 @@ def chart_goals(records: list[dict], title: str, out_dir: Path) -> Path:
     _bar_labels(ax2, lat_bars, lat_values, offset=0.2, fmt=sec)
     ax2.set_ylim(0, max(GOAL_LATENCY_SECONDS * 1.15, max(lat_values) * 1.2))
     ax2.set_ylabel("segundos")
-    ax2.set_title("Tiempo de registro")
+    ax2.set_title("Tiempo de procesamiento\n(Whisper + LLM)")
 
     fig.suptitle(f"Objetivo vs. resultado — {title}", fontsize=20, fontweight="bold", x=0.01, ha="left")
     _note(fig, "Barras negras: intervalo de confianza del 95 % (Wilson para montos; bootstrap para F1). "
@@ -236,9 +236,9 @@ def chart_latency(records: list[dict], title: str, out_dir: Path) -> Path:
         ax.axvline(GOAL_LATENCY_SECONDS, color=MUTED, linestyle="-.", linewidth=2, label="Meta: media < 10 s")
     ax.set_xlim(0, limit)
     ax.legend(loc="upper right")
-    ax.set_xlabel("Tiempo de registro por audio (segundos)")
+    ax.set_xlabel("Tiempo de procesamiento por audio, Whisper + LLM (segundos)")
     ax.set_ylabel("Cantidad de audios")
-    ax.set_title(f"Distribución del tiempo de registro — {title}")
+    ax.set_title(f"Distribución del tiempo de procesamiento — {title}")
     extra = (f" {len(outliers)} audio(s) por encima de {sec(limit)} no se dibujan (máximo {sec(max(outliers))})."
              if outliers else "")
     _note(fig, f"Meta: media < {GOAL_LATENCY_SECONDS:.0f} s.{extra} "
@@ -410,7 +410,7 @@ def goals_table(records: list[dict]) -> pd.DataFrame:
     rows = [
         ("Precisión en captura de montos", "≥ 85 %", s["monto"]["valor"], s["monto"]["ic"], s["monto"]["valor"] >= GOAL_AMOUNT, pct),
         ("F1 macro de categoría", "≥ 80 %", s["f1"]["valor"], s["f1"]["ic"], s["f1"]["valor"] >= GOAL_F1, pct),
-        ("Tiempo de registro (media)", "< 10 s", lat["media"], lat["ic"], lat["media"] < GOAL_LATENCY_SECONDS, sec),
+        ("Tiempo de procesamiento (Whisper + LLM, media)", "< 10 s", lat["media"], lat["ic"], lat["media"] < GOAL_LATENCY_SECONDS, sec),
     ]
     return pd.DataFrame([{"Meta": m, "Objetivo": o, "Resultado": f(v), "IC 95 %": f"{f(ic[0])} – {f(ic[1])}",
                           "¿Cumple?": "✓ Sí" if ok else "✗ No"} for m, o, v, ic, ok, f in rows])

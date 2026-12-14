@@ -3,6 +3,7 @@
 import hmac
 import json
 import logging
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -14,7 +15,10 @@ from sqlalchemy import Engine
 from app import db
 from app.config import Settings, load_settings
 from app.conversation import handle_message
+from app.monitoring import GOAL_EXTREMO_SECONDS, GOAL_REGISTRO_SECONDS, MessageTrace, Monitor
+from app.nlp import LLM_MODEL
 from app.privacy import hash_message_id
+from app.stt import STT_MODEL
 from app.whatsapp import IncomingMessage, parse_webhook, send_text, verify_signature
 
 logger = logging.getLogger(__name__)
@@ -52,7 +56,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     configure_app_logging()
     app.state.settings = load_settings()
     app.state.engine = db.create_db_engine(app.state.settings.database_url)
+    app.state.monitor = Monitor.start({
+        "stt_model": STT_MODEL, "llm_model": LLM_MODEL,
+        "meta_registro_s": GOAL_REGISTRO_SECONDS, "meta_extremo_s": GOAL_EXTREMO_SECONDS,
+    })
     yield
+    app.state.monitor.finish()
     app.state.engine.dispose()
 
 
@@ -85,7 +94,10 @@ def verify_webhook(
 @app.post("/webhook")
 async def receive_webhook(request: Request, background_tasks: BackgroundTasks) -> Response:
     """Recibe mensajes de Meta: valida la firma, responde 200 de inmediato y procesa en segundo plano."""
+    # El tiempo de registro empieza aquí, apenas llega el webhook.
+    received_at, received_wall = time.perf_counter(), time.time()
     settings: Settings = request.app.state.settings
+    monitor: Monitor = request.app.state.monitor
     engine: Engine = request.app.state.engine
     raw_body = await request.body()
 
@@ -114,17 +126,26 @@ async def receive_webhook(request: Request, background_tasks: BackgroundTasks) -
         if not db.mark_message_processed(engine, hash_message_id(message.message_id, settings.phone_hash_key)):
             logger.info("Mensaje repetido ignorado: %s", message.log_id)
             continue
-        background_tasks.add_task(process_message, message, settings, engine)
+        trace = MessageTrace(tipo=message.type, sent_at=message.sent_at,
+                             received_at=received_at, received_wall=received_wall)
+        background_tasks.add_task(process_message, message, settings, engine, monitor, trace)
 
     return PlainTextResponse("ok")
 
 
-async def process_message(message: IncomingMessage, settings: Settings, engine: Engine) -> None:
-    """Procesa un mensaje en segundo plano y envía la respuesta. Nunca deja escapar una excepción."""
+async def process_message(
+    message: IncomingMessage, settings: Settings, engine: Engine, monitor: Monitor, trace: MessageTrace
+) -> None:
+    """Procesa un mensaje en segundo plano, envía la respuesta y registra los tiempos.
+
+    Nunca deja escapar una excepción.
+    """
     try:
         logger.info("Procesando mensaje %s de tipo %s", message.log_id, message.type)
-        reply = await handle_message(message, settings, engine)
+        reply = await handle_message(message, settings, engine, trace)
         sent = await send_text(message.reply_address, reply, settings)
+        trace.mark_replied()
+        monitor.log_message(trace, sent, message.log_id)
         if sent:
             logger.info("Respuesta enviada para el mensaje %s", message.log_id)
         else:

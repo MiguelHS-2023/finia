@@ -8,6 +8,7 @@ from sqlmodel import Session, select
 
 from app import conversation, db, messages
 from app.intent_router import RouterDecision
+from app.monitoring import MessageTrace
 from app.nlp import Expense, Extraction
 from app.stt import SttError, TranscriptionResult
 from app.whatsapp import IncomingMessage
@@ -284,3 +285,39 @@ def test_logs_have_no_text_phone_or_description(bot, caplog) -> None:
     assert "pasaje y empanada" not in caplog.text
     assert '"empanada"' not in caplog.text
     assert FAKE_PHONE not in caplog.text
+
+
+# --- Ficha de medición para W&B (Fase 9) ---
+
+def run_traced(bot, message: IncomingMessage) -> MessageTrace:
+    trace = MessageTrace(tipo=message.type)
+    asyncio.run(conversation.handle_message(message, bot.settings, bot.engine, trace))
+    return trace
+
+
+def test_trace_of_audio_expense_has_times_and_category(bot) -> None:
+    bot.accept()
+    trace = run_traced(bot, IncomingMessage(message_id="wamid.A9", type="audio", phone=FAKE_PHONE, media_id="M"))
+    assert trace.t_descarga == pytest.approx(0.3)  # 0,1 s URL + 0,2 s descarga (TranscriptionResult falso)
+    assert trace.t_stt == 0.5
+    assert trace.pipeline and trace.accion == "guardar_gasto" and trace.intent == "registrar_gasto"
+    assert trace.categorias == ["Comida y antojos"]
+
+
+def test_trace_of_several_expenses_keeps_all_categories(bot) -> None:
+    bot.accept()
+    trace = run_traced(bot, IncomingMessage(message_id="wamid.T9", type="text", phone=FAKE_PHONE,
+                                            text="pasaje y empanada"))
+    assert trace.categorias == ["Transporte", "Comida y antojos"]
+
+
+def test_trace_before_consent_is_not_full_pipeline(bot) -> None:
+    trace = run_traced(bot, IncomingMessage(message_id="wamid.C9", type="text", phone=FAKE_PHONE, text="hola"))
+    assert trace.accion == "consentimiento" and not trace.pipeline
+
+
+def test_trace_of_failed_audio(bot) -> None:
+    bot.accept()
+    bot.transcription = None
+    trace = run_traced(bot, IncomingMessage(message_id="wamid.F9", type="audio", phone=FAKE_PHONE, media_id="M"))
+    assert trace.accion == "audio_fallido" and not trace.pipeline

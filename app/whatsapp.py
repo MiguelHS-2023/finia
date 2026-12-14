@@ -37,6 +37,7 @@ class IncomingMessage:
     user_id: str | None = field(default=None, repr=False)
     text: str | None = field(default=None, repr=False)
     media_id: str | None = None
+    sent_at: int | None = None  # hora Unix (segundos) en que el usuario lo envió, campo "timestamp" de Meta
 
     @property
     def log_id(self) -> str:
@@ -121,8 +122,17 @@ def _parse_one_message(raw: Any) -> tuple[IncomingMessage | None, str]:
         user_id=user_id if isinstance(user_id, str) else None,
         text=text,
         media_id=media_id,
+        sent_at=_parse_timestamp(raw.get("timestamp")),
     )
     return message, ""
+
+
+def _parse_timestamp(value: Any) -> int | None:
+    """Meta manda la hora de envío como texto con segundos Unix (p. ej. "1765700000")."""
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def describe_graph_error(response: httpx.Response) -> str:

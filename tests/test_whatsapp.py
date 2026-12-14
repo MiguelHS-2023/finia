@@ -229,3 +229,17 @@ def test_send_text_retries_on_network_error(fake_settings, monkeypatch) -> None:
 
     assert asyncio.run(run_send(fake_settings, handler)) is True
     assert len(calls) == 2
+
+
+def test_timestamp_is_parsed_as_unix_seconds() -> None:
+    raw = {"from": "573000000000", "id": "wamid.TS", "type": "text", "timestamp": "1765700000",
+           "text": {"body": "hola"}}
+    payload = {"entry": [{"changes": [{"value": {"messages": [raw]}}]}]}
+    [message] = parse_incoming_messages(payload)
+    assert message.sent_at == 1765700000
+
+
+def test_bad_or_missing_timestamp_is_none() -> None:
+    raw = {"from": "573000000000", "id": "wamid.TS", "type": "text", "timestamp": "ayer", "text": {"body": "hola"}}
+    payload = {"entry": [{"changes": [{"value": {"messages": [raw]}}]}]}
+    assert parse_incoming_messages(payload)[0].sent_at is None

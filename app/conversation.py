@@ -14,14 +14,18 @@ from sqlmodel import Session
 from app import db, messages, privacy
 from app.config import Settings
 from app.intent_router import RouterDecision, route
+from app.monitoring import MessageTrace
 from app.stt import SttError, transcribe_media
 from app.whatsapp import IncomingMessage
 
 logger = logging.getLogger(__name__)
 
 
-async def handle_message(message: IncomingMessage, settings: Settings, engine: Engine) -> str:
-    """Procesa un mensaje y devuelve el texto de respuesta."""
+async def handle_message(
+    message: IncomingMessage, settings: Settings, engine: Engine, trace: MessageTrace | None = None
+) -> str:
+    """Procesa un mensaje y devuelve el texto de respuesta. Anota tiempos y resultado en `trace`."""
+    trace = trace or MessageTrace(tipo=message.type)
     started = time.perf_counter()
     user_hash = privacy.hash_user(message.phone, message.user_id, settings.phone_hash_key)
     msg_hash = privacy.hash_message_id(message.message_id, settings.phone_hash_key)
@@ -29,21 +33,26 @@ async def handle_message(message: IncomingMessage, settings: Settings, engine: E
     with Session(engine) as session:
         user = db.get_user(session, user_hash)
         if user is None or user.consent_at is None:
+            trace.accion = "consentimiento"
             return consent_reply(session, user, user_hash, message)
         pending = db.get_pending(user)
 
     if not (message.type == "text" and message.text) and not (message.type == "audio" and message.media_id):
+        trace.accion = "tipo_no_soportado"
         return messages.UNSUPPORTED_TYPE
-    text, heard = await get_text(message, settings)
+    text, heard = await get_text(message, settings, trace)
     if text is None:
+        trace.accion = "audio_fallido"
         return heard  # aquí `heard` trae el mensaje de error del audio
 
     if pending == "borrar_datos":
         reply = resolve_pending_delete(engine, user_hash, text)
         if reply is not None:
+            trace.accion = "respuesta_borrado"
             return heard + reply
 
     decision = await route(text, settings)
+    record_decision(trace, decision)
     log_decision(message, decision, time.perf_counter() - started)
     with Session(engine) as session:
         user = db.get_user(session, user_hash)
@@ -71,7 +80,9 @@ def consent_reply(session: Session, user: db.User | None, user_hash: str, messag
     return messages.PRIVACY_NOTICE
 
 
-async def get_text(message: IncomingMessage, settings: Settings) -> tuple[str | None, str]:
+async def get_text(
+    message: IncomingMessage, settings: Settings, trace: MessageTrace | None = None
+) -> tuple[str | None, str]:
     """Devuelve (texto, prefijo de respuesta). Para audios el prefijo es «Escuché: …».
 
     Si el audio falla, devuelve (None, mensaje de error para el usuario).
@@ -87,6 +98,8 @@ async def get_text(message: IncomingMessage, settings: Settings) -> tuple[str | 
         "Audio %s transcrito: t_descarga=%.2fs t_convert=%.2fs t_stt=%.2fs",
         message.log_id, result.t_descarga, result.t_convert, result.t_stt,
     )
+    if trace is not None:
+        trace.t_descarga, trace.t_convert, trace.t_stt = result.t_descarga, result.t_convert, result.t_stt
     if not result.text:
         return None, messages.AUDIO_EMPTY
     return result.text, messages.HEARD_AUDIO.format(text=result.text) + "\n"
@@ -130,6 +143,17 @@ def correction_reply(session: Session, user: db.User, decision: RouterDecision) 
     if result.status == "ambiguo":
         return messages.correction_ambiguous(lines)
     return messages.corrected(lines, db.weekly_total(session, user))
+
+
+def record_decision(trace: MessageTrace, decision: RouterDecision) -> None:
+    """Anota en la ficha de medición lo que decidió el router (solo etiquetas, nunca texto)."""
+    extraction = decision.extraction
+    trace.pipeline = True
+    trace.t_llm = decision.t_llm
+    trace.intent = extraction.intent if extraction else ""
+    trace.accion = decision.action
+    gastos = decision.gastos or (tuple(extraction.gastos) if extraction else ())
+    trace.categorias = [g.categoria for g in gastos if g.categoria]
 
 
 def log_decision(message: IncomingMessage, decision: RouterDecision, t_total: float) -> None:
