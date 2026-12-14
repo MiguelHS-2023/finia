@@ -22,14 +22,13 @@ def test_format_cop(amount: int, expected: str) -> None:
     assert messages.format_cop(amount) == expected
 
 
-def test_one_expense_saved_shows_weekly_total() -> None:
-    assert messages.expenses_saved([(5000, "Comida y antojos")], 32000) == (
-        "Anoté $5.000 en Comida y antojos. Llevas $32.000 esta semana.")
+def test_one_expense_saved_without_weekly_total() -> None:
+    assert messages.expenses_saved([(5000, "Comida y antojos")]) == "Anoté $5.000 en Comida y antojos."
 
 
 def test_several_expenses_saved_lists_each_one() -> None:
-    reply = messages.expenses_saved([(3700, "Transporte"), (2500, "Comida y antojos")], 6200)
-    assert reply == "Anoté 2 gastos:\n• $3.700 en Transporte\n• $2.500 en Comida y antojos\nLlevas $6.200 esta semana."
+    reply = messages.expenses_saved([(3700, "Transporte"), (2500, "Comida y antojos")])
+    assert reply == "Anoté 2 gastos:\n• $3.700 en Transporte\n• $2.500 en Comida y antojos"
 
 
 def test_week_summary_by_category() -> None:
@@ -42,8 +41,7 @@ def test_week_summary_empty() -> None:
 
 
 def test_corrected_and_ambiguous_texts() -> None:
-    assert messages.corrected([(4000, "Comida y antojos")], 7000) == (
-        "Listo, lo corregí: $4.000 en Comida y antojos. Llevas $7.000 esta semana.")
+    assert messages.corrected([(4000, "Comida y antojos")]) == "Listo, lo corregí: $4.000 en Comida y antojos."
     ambiguous = messages.correction_ambiguous([(3700, "Transporte"), (2500, "Comida y antojos")])
     assert "($3.700 en Transporte y $2.500 en Comida y antojos)" in ambiguous
     assert "lo de Transporte" in ambiguous

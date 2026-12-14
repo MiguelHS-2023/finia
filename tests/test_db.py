@@ -120,7 +120,6 @@ def test_weekly_totals_by_category(session, user) -> None:
                     now=bogota(2026, 12, 6, 23, 59))  # domingo anterior: no cuenta
 
     assert db.weekly_totals(session, user, now) == [("Comida y antojos", 7500), ("Transporte", 3700)]
-    assert db.weekly_total(session, user, now) == 11200
 
 
 def test_weekly_totals_only_for_that_user(session, user) -> None:

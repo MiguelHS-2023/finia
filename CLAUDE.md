@@ -8,7 +8,7 @@
 
 **Problema:** colombianos de estratos 1, 2 y 3 no registran sus gastos diarios por la fricción de las apps tradicionales, lo que genera "gastos hormiga" invisibles, endeudamiento y ansiedad financiera.
 
-**Solución:** el usuario manda una **nota de voz** (o texto) en lenguaje coloquial colombiano, por ejemplo «me tomé un tinto y una empanada por cinco lucas». El sistema la transcribe, extrae monto y categoría, guarda el gasto y responde en segundos con el acumulado semanal («Anoté $5.000 en Comida. Van $32.000 esta semana»).
+**Solución:** el usuario manda una **nota de voz** (o texto) en lenguaje coloquial colombiano, por ejemplo «me tomé un tinto y una empanada por cinco lucas». El sistema la transcribe, extrae monto y categoría, guarda el gasto y responde en segundos con lo que escuchó y anotó («Escuché: … / Anoté $5.000 en Comida y antojos»). El acumulado semanal se muestra solo cuando el usuario lo pide («¿cuánto llevo esta semana?»; decisión del 2026-12-14).
 
 ### Objetivos medibles (criterios de éxito)
 
@@ -23,7 +23,7 @@ Se miden contra un **Ground Truth propio de 150 audios** con habla y jerga de **
 
 ### Alcance
 
-- **Incluido (MVP):** voz y texto en WhatsApp, transcripción, extracción de **uno o varios gastos por mensaje** (monto y categoría de cada uno), acumulado semanal, consentimiento, corrección conversacional, borrado de datos.
+- **Incluido (MVP):** voz y texto en WhatsApp, transcripción, extracción de **uno o varios gastos por mensaje** (monto y categoría de cada uno), acumulado semanal (a pedido del usuario), consentimiento, corrección conversacional, borrado de datos.
 - **Excluido (no lo implementes salvo que el usuario lo pida):** visión por computadora (fotos de despensa), análisis de sentimientos, integración con bancos o billeteras (Nequi, Daviplata), forecasting, entrenamiento de modelos propios.
 
 ## 2. Perfil del usuario y forma de trabajar

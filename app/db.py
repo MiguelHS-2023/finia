@@ -185,9 +185,6 @@ def weekly_totals(session: Session, user: User, now: datetime | None = None) -> 
     return sorted(totals, key=lambda item: (-item[1], item[0]))
 
 
-def weekly_total(session: Session, user: User, now: datetime | None = None) -> int:
-    return sum(total for _, total in weekly_totals(session, user, now))
-
 
 def last_message_expenses(session: Session, user: User) -> list[Expense]:
     """Gastos del último mensaje en que el usuario registró algo (puede ser más de uno)."""

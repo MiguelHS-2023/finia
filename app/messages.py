@@ -38,8 +38,9 @@ AUDIO_FAILED = "Uy, no pude escuchar bien tu nota de voz. ¿Me la mandas otra ve
 UNSUPPORTED_TYPE = "Por ahora solo entiendo mensajes de texto y notas de voz."
 
 # --- Gastos guardados y resumen de la semana ---
-EXPENSE_SAVED = "Anoté {monto} en {categoria}. Llevas {total} esta semana."
-EXPENSES_SAVED = "Anoté {n} gastos:\n{lista}\nLlevas {total} esta semana."
+# Al guardar solo se confirma lo anotado; el total de la semana se muestra solo cuando el usuario lo pide.
+EXPENSE_SAVED = "Anoté {monto} en {categoria}."
+EXPENSES_SAVED = "Anoté {n} gastos:\n{lista}"
 WEEK_SUMMARY = "Esta semana llevas {total}:\n{lista}"
 WEEK_EMPTY = "Esta semana todavía no has anotado gastos. Cuéntame el primero cuando quieras."
 
@@ -53,7 +54,7 @@ ASK_CATEGORY = "Entendí {monto}, pero ¿en qué se te fue? Repíteme el gasto d
 TOO_MANY_EXPENSES = "¡Uy, son muchos gastos juntos! Mándamelos de a 5 como máximo por mensaje."
 
 # --- Correcciones ---
-CORRECTED = "Listo, lo corregí: {lista}. Llevas {total} esta semana."
+CORRECTED = "Listo, lo corregí: {lista}."
 CORRECTION_AMBIGUOUS = (
     "Tu último mensaje tenía varios gastos ({lista}). ¿Cuál corrijo? "
     "Dime cuál y el monto correcto, por ejemplo: «no, lo de {categoria} fue…»."
@@ -83,14 +84,13 @@ def format_cop(amount: int) -> str:
     return "$" + f"{amount:,}".replace(",", ".")
 
 
-def expenses_saved(gastos: Sequence[ExpenseLine], week_total: int) -> str:
-    """«Anoté $5.000 en Comida y antojos. Llevas $32.000 esta semana.» (o la lista si son varios)."""
-    total = format_cop(week_total)
+def expenses_saved(gastos: Sequence[ExpenseLine]) -> str:
+    """«Anoté $5.000 en Comida y antojos.» (o la lista si son varios)."""
     if len(gastos) == 1:
         monto, categoria = gastos[0]
-        return EXPENSE_SAVED.format(monto=format_cop(monto), categoria=categoria, total=total)
+        return EXPENSE_SAVED.format(monto=format_cop(monto), categoria=categoria)
     lista = "\n".join(f"• {format_cop(monto)} en {categoria}" for monto, categoria in gastos)
-    return EXPENSES_SAVED.format(n=len(gastos), lista=lista, total=total)
+    return EXPENSES_SAVED.format(n=len(gastos), lista=lista)
 
 
 def week_summary(totals: Sequence[CategoryTotal]) -> str:
@@ -101,8 +101,8 @@ def week_summary(totals: Sequence[CategoryTotal]) -> str:
     return WEEK_SUMMARY.format(total=format_cop(sum(total for _, total in totals)), lista=lista)
 
 
-def corrected(gastos: Sequence[ExpenseLine], week_total: int) -> str:
-    return CORRECTED.format(lista=_join(_describe(gastos), "y"), total=format_cop(week_total))
+def corrected(gastos: Sequence[ExpenseLine]) -> str:
+    return CORRECTED.format(lista=_join(_describe(gastos), "y"))
 
 
 def correction_ambiguous(candidatos: Sequence[ExpenseLine]) -> str:

@@ -124,7 +124,7 @@ def apply_decision(session: Session, user: db.User, decision: RouterDecision, ms
     action = decision.action
     if action == "guardar_gasto":
         rows = db.add_expenses(session, user, msg_hash, decision.gastos)
-        return messages.expenses_saved([(r.monto_cop, r.categoria) for r in rows], db.weekly_total(session, user))
+        return messages.expenses_saved([(r.monto_cop, r.categoria) for r in rows])
     if action == "consultar_acumulado":
         return messages.week_summary(db.weekly_totals(session, user))
     if action == "corregir":
@@ -142,7 +142,7 @@ def correction_reply(session: Session, user: db.User, decision: RouterDecision) 
     lines = [(e.monto_cop, e.categoria) for e in result.expenses]
     if result.status == "ambiguo":
         return messages.correction_ambiguous(lines)
-    return messages.corrected(lines, db.weekly_total(session, user))
+    return messages.corrected(lines)
 
 
 def record_decision(trace: MessageTrace, decision: RouterDecision) -> None:

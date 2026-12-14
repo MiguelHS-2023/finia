@@ -146,18 +146,23 @@ def test_phone_is_never_stored(bot) -> None:
 
 # --- Registro de gastos y acumulado semanal ---
 
-def test_expense_is_saved_with_weekly_total(bot) -> None:
+def test_expense_is_saved_without_weekly_total(bot) -> None:
     bot.accept()
-    assert bot.send("un tinto de dos mil") == "Anoté $2.000 en Comida y antojos. Llevas $2.000 esta semana."
-    assert bot.send("buseta de tres mil") == "Anoté $3.000 en Transporte. Llevas $5.000 esta semana."
+    assert bot.send("un tinto de dos mil") == "Anoté $2.000 en Comida y antojos."
+    assert bot.send("buseta de tres mil") == "Anoté $3.000 en Transporte."
     assert bot.expenses() == [(2000, "Comida y antojos"), (3000, "Transporte")]
+
+
+def test_weekly_total_only_when_asked(bot) -> None:
+    bot.accept()
+    assert "esta semana" not in bot.send("un tinto de dos mil")
+    assert bot.send("¿cuánto llevo?") == "Esta semana llevas $2.000:\n• Comida y antojos: $2.000"
 
 
 def test_several_expenses_are_saved(bot) -> None:
     bot.accept()
     reply = bot.send("pasaje y empanada")
-    assert reply == ("Anoté 2 gastos:\n• $3.700 en Transporte\n• $2.500 en Comida y antojos\n"
-                     "Llevas $6.200 esta semana.")
+    assert reply == "Anoté 2 gastos:\n• $3.700 en Transporte\n• $2.500 en Comida y antojos"
     assert bot.expenses() == [(3700, "Transporte"), (2500, "Comida y antojos")]
 
 
@@ -195,8 +200,9 @@ def test_correct_last_expense(bot) -> None:
     bot.send("buseta de tres mil")
     bot.send("un tinto de dos mil")
     reply = bot.send("no, eran cuatro lucas")
-    assert reply == "Listo, lo corregí: $4.000 en Comida y antojos. Llevas $7.000 esta semana."
+    assert reply == "Listo, lo corregí: $4.000 en Comida y antojos."
     assert bot.expenses() == [(3000, "Transporte"), (4000, "Comida y antojos")]
+    assert bot.send("¿cuánto llevo?").startswith("Esta semana llevas $7.000")
 
 
 def test_correct_one_of_several_by_category(bot) -> None:
@@ -254,7 +260,7 @@ def test_audio_is_transcribed_and_saved(bot) -> None:
     bot.accept()
     reply = bot.send_audio()
     assert reply == ("Escuché: «un tinto de dos mil»\n"
-                     "Anoté $2.000 en Comida y antojos. Llevas $2.000 esta semana.")
+                     "Anoté $2.000 en Comida y antojos.")
     assert bot.stt_calls == ["MEDIA1"]
 
 
