@@ -35,7 +35,7 @@ from app.nlp import CATEGORIES  # noqa: E402
 from eval import produccion  # noqa: E402
 from eval.metrics import percentile, wilson_interval  # noqa: E402
 from eval.run_eval import (  # noqa: E402
-    GOAL_AMOUNT, GOAL_F1, GOAL_LATENCY_SECONDS, RESULTS_DIR, confusion_table, error_rows, score, summarize,
+    GOAL_AMOUNT, GOAL_F1, RESULTS_DIR, confusion_table, error_rows, score, summarize,
 )
 
 # Paleta (modo claro) — ver la guía de visualización: orden fijo, nunca reciclado.
@@ -117,40 +117,31 @@ def _note(fig, text: str) -> None:
 
 
 def chart_goals(records: list[dict], title: str, out_dir: Path) -> Path:
-    """Objetivo vs. resultado: montos y F1 (con IC 95 %) y latencia frente a la meta de 10 s."""
-    s = summarize(records, "whisper")
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=WIDE, gridspec_kw={"width_ratios": [2, 1]})
+    """Objetivo vs. resultado de calidad: montos y F1 (con IC 95 %) frente a sus metas.
 
+    Las metas de tiempo no van aquí: el tiempo de estos audios es solo Whisper + LLM y no es el tiempo de
+    registro. Se muestran con mensajes reales en produccion/01_tiempos_vs_meta.png.
+    """
+    s = summarize(records, "whisper")
+    fig, ax1 = plt.subplots(figsize=WIDE)
     values = [s["monto"]["valor"], s["f1"]["valor"]]
     intervals = [s["monto"]["ic"], s["f1"]["ic"]]
     goals = [GOAL_AMOUNT, GOAL_F1]
     labels = ["Precisión de montos", "F1 macro de categoría"]
-    bars = ax1.bar(labels, [v * 100 for v in values], width=0.5, color=BLUE,
+    bars = ax1.bar(labels, [v * 100 for v in values], width=0.45, color=BLUE,
                    yerr=_yerr(values, intervals), capsize=8, error_kw={"ecolor": TEXT, "elinewidth": 1.5})
     for bar, goal in zip(bars, goals):
         x0, w = bar.get_x(), bar.get_width()
         ax1.plot([x0 - 0.08, x0 + w + 0.08], [goal * 100] * 2, color=MUTED, linestyle="--", linewidth=2)
         ax1.text(x0 + w + 0.1, goal * 100, f"meta ≥ {goal * 100:.0f} %", va="center", fontsize=12, color=MUTED)
-    for bar, value, (lo, hi) in zip(bars, values, intervals):
+    for bar, value in zip(bars, values):
         ax1.text(bar.get_x() + bar.get_width() / 2, 4, pct(value), ha="center", va="bottom",
                  fontsize=16, fontweight="bold", color=SURFACE)
     ax1.set_ylim(0, 105)
     ax1.set_ylabel("%")
-    ax1.set_title("Precisión frente a la meta")
-
-    lat = s["latencia"]
-    lat_values = [lat["media"], lat["p95"]]
-    lat_bars = ax2.bar(["Media", "p95"], lat_values, width=0.5, color=BLUE)
-    ax2.axhline(GOAL_LATENCY_SECONDS, color=MUTED, linestyle="--", linewidth=2)
-    ax2.text(1.3, GOAL_LATENCY_SECONDS, "meta < 10 s", va="bottom", ha="right", fontsize=12, color=MUTED)
-    _bar_labels(ax2, lat_bars, lat_values, offset=0.2, fmt=sec)
-    ax2.set_ylim(0, max(GOAL_LATENCY_SECONDS * 1.15, max(lat_values) * 1.2))
-    ax2.set_ylabel("segundos")
-    ax2.set_title("Tiempo de procesamiento\n(Whisper + LLM)")
-
-    fig.suptitle(f"Objetivo vs. resultado — {title}", fontsize=20, fontweight="bold", x=0.01, ha="left")
+    ax1.set_title(f"Objetivo vs. resultado (calidad) — {title}")
     _note(fig, "Barras negras: intervalo de confianza del 95 % (Wilson para montos; bootstrap para F1). "
-               "Tiempo = Whisper + LLM por audio; no incluye la descarga desde Meta ni el envío por WhatsApp.")
+               "Las metas de tiempo se miden con mensajes reales por WhatsApp (produccion/01_tiempos_vs_meta.png).")
     fig.tight_layout()
     return _save(fig, out_dir, "01_objetivo_vs_resultado")
 
@@ -205,21 +196,15 @@ def chart_accuracy_vs_time(records: list[dict], title: str, out_dir: Path) -> Pa
             fontsize=13, color=TEXT)
     ax.plot([], [], color=ORANGE, linewidth=2.5, label="Audios procesados")
     ax.plot([], [], color=BLUE, linewidth=2.5, label="Audios bien registrados (intención, montos y categorías)")
-    if GOAL_LATENCY_SECONDS <= x_max:
-        ax.axvline(GOAL_LATENCY_SECONDS, color=MUTED, linestyle="--", linewidth=2)
-        ax.text(GOAL_LATENCY_SECONDS, 3, " meta 10 s", color=MUTED, fontsize=12)
-    else:
-        within = sum(1 for t, _ in timed if t < GOAL_LATENCY_SECONDS)
-        ax.text(0.99, 0.04, f"Meta < 10 s fuera del eje: {within} de {n} audios la cumplen",
-                transform=ax.transAxes, ha="right", fontsize=12, color=MUTED)
     ax.set_xlim(0, x_max)
     ax.set_ylim(0, 105)
-    ax.set_xlabel("Tiempo de respuesta (segundos)")
+    ax.set_xlabel("Tiempo de procesamiento, Whisper + LLM (segundos)")
     ax.set_ylabel("% de los audios")
     ax.legend(loc="lower right", bbox_to_anchor=(0.99, 0.12))
-    ax.set_title(f"Precisión acumulada según el tiempo de respuesta — {title}")
+    ax.set_title(f"Precisión acumulada según el tiempo de procesamiento — {title}")
     _note(fig, "Cada punto responde: «¿qué porcentaje de los audios ya estaba procesado (naranja) y bien "
-               "registrado (azul) a los t segundos?». La distancia final entre las dos líneas son los errores.")
+               "registrado (azul) a los t segundos?». La distancia final entre las dos líneas son los errores. "
+               "Tiempo = solo Whisper + LLM (no es el tiempo de registro).")
     fig.tight_layout()
     return _save(fig, out_dir, "03_precision_vs_tiempo")
 
@@ -237,8 +222,6 @@ def chart_latency(records: list[dict], title: str, out_dir: Path) -> Path:
     ax.axvline(p50, color=TEXT, linestyle=":", linewidth=2, label=f"p50 (mediana): {sec(p50)}")
     ax.axvline(mean, color=TEXT, linestyle="-", linewidth=2, label=f"Media: {sec(mean)}")
     ax.axvline(p95, color=TEXT, linestyle="--", linewidth=2, label=f"p95: {sec(p95)}")
-    if GOAL_LATENCY_SECONDS <= limit:
-        ax.axvline(GOAL_LATENCY_SECONDS, color=MUTED, linestyle="-.", linewidth=2, label="Meta: media < 10 s")
     ax.set_xlim(0, limit)
     ax.legend(loc="upper right")
     ax.set_xlabel("Tiempo de procesamiento por audio, Whisper + LLM (segundos)")
@@ -246,8 +229,8 @@ def chart_latency(records: list[dict], title: str, out_dir: Path) -> Path:
     ax.set_title(f"Distribución del tiempo de procesamiento — {title}")
     extra = (f" {len(outliers)} audio(s) por encima de {sec(limit)} no se dibujan (máximo {sec(max(outliers))})."
              if outliers else "")
-    _note(fig, f"Meta: media < {GOAL_LATENCY_SECONDS:.0f} s.{extra} "
-               "Tiempo = Whisper + LLM; no incluye la descarga desde Meta ni el envío por WhatsApp.")
+    _note(fig, "Tiempo = solo Whisper + LLM: no es el tiempo de registro (no incluye la descarga desde Meta, "
+               f"la base de datos ni el envío por WhatsApp), por eso no se compara con la meta de 10 s.{extra}")
     fig.tight_layout()
     return _save(fig, out_dir, "04_latencia")
 
@@ -410,12 +393,11 @@ def chart_wer(records: list[dict], title: str, out_dir: Path) -> Path:
 
 
 def goals_table(records: list[dict]) -> pd.DataFrame:
+    """Metas de calidad (las de tiempo se miden con mensajes reales, no con estos audios)."""
     s = summarize(records, "whisper")
-    lat = s["latencia"]
     rows = [
         ("Precisión en captura de montos", "≥ 85 %", s["monto"]["valor"], s["monto"]["ic"], s["monto"]["valor"] >= GOAL_AMOUNT, pct),
         ("F1 macro de categoría", "≥ 80 %", s["f1"]["valor"], s["f1"]["ic"], s["f1"]["valor"] >= GOAL_F1, pct),
-        ("Tiempo de procesamiento (Whisper + LLM, media)", "< 10 s", lat["media"], lat["ic"], lat["media"] < GOAL_LATENCY_SECONDS, sec),
     ]
     return pd.DataFrame([{"Meta": m, "Objetivo": o, "Resultado": f(v), "IC 95 %": f"{f(ic[0])} – {f(ic[1])}",
                           "¿Cumple?": "✓ Sí" if ok else "✗ No"} for m, o, v, ic, ok, f in rows])
@@ -439,7 +421,7 @@ def chart_goals_table(records: list[dict], title: str, out_dir: Path) -> Path:
         elif col == 4:
             ok = cell.get_text().get_text().startswith("✓")
             cell.set_text_props(weight="bold", color=GOOD_TEXT if ok else BAD_TEXT)
-    ax.set_title(f"Objetivo vs. resultado — {title}", pad=12)
+    ax.set_title(f"Objetivo vs. resultado (calidad) — {title}", pad=12)
     fig.tight_layout()
     return _save(fig, out_dir, "10_tabla_objetivo_vs_resultado")
 
@@ -459,7 +441,7 @@ def write_tables(records: list[dict], out_dir: Path) -> list[Path]:
                          "acc_monto": s["monto"]["valor"], "acc_monto_ic_bajo": s["monto"]["ic"][0],
                          "acc_monto_ic_alto": s["monto"]["ic"][1], "acc_categoria": s["categoria"]["valor"],
                          "f1_macro": s["f1"]["valor"], "acc_intencion": s["intent"]["valor"],
-                         "latencia_media_s": s["latencia"]["media"]})
+                         "procesamiento_medio_s": s["latencia"]["media"]})
     pd.DataFrame(rows).to_csv(out_dir / "tabla_desglose.csv", index=False, encoding="utf-8-sig")
     category_metrics(records).to_csv(out_dir / "tabla_por_categoria.csv", index=False, encoding="utf-8-sig")
     paths += [out_dir / "tabla_desglose.csv", out_dir / "tabla_por_categoria.csv"]

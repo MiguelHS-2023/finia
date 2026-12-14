@@ -164,7 +164,7 @@ def test_wandb_metrics_flat_with_goals(records: list[dict]) -> None:
     metrics = run_eval.wandb_metrics(records)
     assert metrics["audios"] == len(records)
     for key in ("whisper/monto", "whisper/f1_macro", "whisper/wer", "literal/monto",
-                "latencia/media", "latencia/p95", "cumple/monto", "cumple/f1", "cumple/procesamiento"):
+                "procesamiento/media", "procesamiento/p95", "cumple/monto", "cumple/f1"):
         assert key in metrics
     assert all(isinstance(v, (int, float)) for v in metrics.values())
 
@@ -192,7 +192,7 @@ def test_log_to_wandb_builds_panels_offline(records: list[dict], monkeypatch: py
 
     monkeypatch.setattr(wandb, "init", spy_init)
     run_eval.log_to_wandb(records, "dev", partial=True)
-    assert {"panel/latencia_media_p95", "panel/matriz_confusion", "panel/latencia_histograma",
+    assert {"panel/procesamiento_media_p95", "panel/matriz_confusion", "panel/procesamiento_histograma",
             "tablas/errores", "tablas/matriz_confusion", "tablas/desglose"} <= set(logged)
 
 
@@ -220,3 +220,23 @@ def test_solo_wandb_uploads_saved_test_results_without_confirmation(monkeypatch:
     monkeypatch.setattr(run_eval, "log_to_wandb", lambda recs, conjunto, partial: uploaded.append(conjunto))
     run_eval.main(["--conjunto", "test", "--solo-wandb"])  # no llama a Groq, así que no pide confirmación
     assert uploaded == ["test"]
+
+
+def test_processing_time_is_never_compared_with_a_goal(records: list[dict]) -> None:
+    """El tiempo de los audios (solo Whisper + LLM) no es el tiempo de registro: no lleva meta ni «Cumple»."""
+    report = run_eval.build_report(records, "dev", partial=False, api_calls={"stt": 0, "llm": 0})
+    goals = report.split("## Objetivo vs. resultado")[1].split("## Todas las métricas")[0]
+    assert "procesamiento" not in goals.lower().split("las metas de tiempo")[0]
+    assert "< 10 s" not in goals.split("Las metas de tiempo")[0]
+    assert not any(key.startswith("cumple/") and "proces" in key for key in run_eval.wandb_metrics(records))
+
+
+def test_rebuild_report_keeps_original_header(records: list[dict], monkeypatch: pytest.MonkeyPatch,
+                                              tmp_path: Path) -> None:
+    (tmp_path / "dev").mkdir()
+    (tmp_path / "dev" / "reporte.md").write_text("# Viejo\n\nGenerado: 2026-12-13 00:40 original\n", encoding="utf-8")
+    monkeypatch.setattr(run_eval, "RESULTS_DIR", tmp_path)
+    monkeypatch.setattr(run_eval, "load_saved_records", lambda conjunto: records)
+    text = run_eval.rebuild_report("dev").read_text(encoding="utf-8")
+    assert "Generado: 2026-12-13 00:40 original" in text
+    assert "## Todas las métricas" in text

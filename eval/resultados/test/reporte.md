@@ -14,7 +14,7 @@ Generado: 2026-12-13 00:40 (America/Bogota). Whisper: `whisper-large-v3` (config
 
 En «Precisión en captura de montos» y «F1 macro de categoría» el resultado supera la meta, pero el límite inferior del IC 95 % queda por debajo: con esta muestra no se puede descartar que el valor real esté ligeramente bajo la meta.
 
-Fuentes: calidad = 110 audios de prueba final (abajo); tiempos = mensajes reales por WhatsApp registrados en W&B (sección «Monitoreo en producción»). El «tiempo de procesamiento» de la tabla siguiente es solo Whisper + LLM y no reemplaza al tiempo de registro.
+Fuentes: calidad = 110 audios de prueba final (abajo); tiempos = mensajes reales por WhatsApp registrados en W&B (sección «Monitoreo en producción»). El «tiempo de procesamiento» que aparece más abajo es solo Whisper + LLM: no es el tiempo de registro y no se compara con la meta de 10 s.
 
 ### Gráficas para la sustentación
 
@@ -38,11 +38,10 @@ En `eval/resultados/graficas/` (se generan con `python eval/graficas.py`):
 |---|---|---|---|---|
 | Precisión en captura de montos | ≥ 85 % | 90,9 % | [83,6 % – 95,1 %] | ✅ Sí |
 | F1 macro de categoría | ≥ 80 % | 86,6 % | [79,6 % – 92,4 %] | ✅ Sí |
-| Tiempo de procesamiento (Whisper + LLM, media) | < 10 s | 1,07 s | [1,01 s – 1,14 s] | ✅ Sí |
 
 «¿Cumple?» compara la estimación puntual con la meta. Si el intervalo de confianza cruza la meta, con esta muestra no se puede afirmar con seguridad que se cumpla (ni que no).
 
-El tiempo de procesamiento no incluye la descarga desde Meta ni el envío por WhatsApp; la meta de < 10 s del tiempo de registro (webhook → respuesta) se mide con mensajes reales en W&B (Fase 9).
+Las metas de tiempo (registro < 10 s y extremo a extremo < 25 s) no se miden con estos audios: se miden con mensajes reales por WhatsApp registrados en W&B (ver «Monitoreo en producción»).
 
 ## Todas las métricas
 
@@ -57,22 +56,22 @@ La columna «Transcripción literal» pasa `texto_hablado` por el mismo extracto
 | Accuracy de intención | 99,1 % [95,0 % – 99,8 %] (n=110) | 100,0 % [96,6 % – 100,0 %] (n=110) |
 | Gastos guardados sin preguntar | 100,0 % [96,1 % – 100,0 %] (n=94) | 100,0 % [96,1 % – 100,0 %] (n=94) |
 | Guardados sin preguntar y con montos correctos | 91,5 % [84,1 % – 95,6 %] (n=94) | 100,0 % [96,1 % – 100,0 %] (n=94) |
-| Latencia media / p50 / p95 | 1,07 s / 1,00 s / 1,45 s | — |
+| Tiempo de procesamiento (Whisper + LLM): media / p50 / p95 | 1,07 s / 1,00 s / 1,45 s | — |
 
-La latencia es Whisper + LLM por audio. No incluye la descarga desde Meta ni el envío de la respuesta por WhatsApp; eso se mide en producción (Fase 9). Los resultados en caché conservan la latencia de la primera llamada.
+El tiempo de procesamiento es solo Whisper + LLM por audio. **No es el tiempo de registro del proyecto** (no incluye la descarga desde Meta, la base de datos ni el envío por WhatsApp), así que no se compara con ninguna meta; es un dato de diagnóstico. Los resultados en caché conservan el tiempo de la primera llamada.
 
 ## Desglose (pipeline real con Whisper)
 
 ### Por hablante
 
-| Grupo | Audios | WER | Monto | Categoría | F1 macro | Intención | Latencia media |
+| Grupo | Audios | WER | Monto | Categoría | F1 macro | Intención | Procesamiento medio |
 |---|---|---|---|---|---|---|---|
 | H1 | 55 | 5,5 % | 88,0 % [76,2 % – 94,4 %] (n=50) | 84,5 % [74,3 % – 91,1 %] (n=71) | 87,8 % | 100,0 % [93,5 % – 100,0 %] (n=55) | 1,12 s |
 | H2 | 55 | 3,5 % | 93,9 % [83,5 % – 97,9 %] (n=49) | 84,9 % [75,0 % – 91,4 %] (n=73) | 85,4 % | 98,2 % [90,4 % – 99,7 %] (n=55) | 1,03 s |
 
 ### Por ruido
 
-| Grupo | Audios | WER | Monto | Categoría | F1 macro | Intención | Latencia media |
+| Grupo | Audios | WER | Monto | Categoría | F1 macro | Intención | Procesamiento medio |
 |---|---|---|---|---|---|---|---|
 | bus | 10 | 8,7 % | 90,0 % [59,6 % – 98,2 %] (n=10) | 71,4 % [45,4 % – 88,3 %] (n=14) | 74,8 % | 100,0 % [72,2 % – 100,0 %] (n=10) | 1,04 s |
 | calle | 10 | 2,0 % | 87,5 % [52,9 % – 97,8 %] (n=8) | 91,7 % [64,6 % – 98,5 %] (n=12) | 87,5 % | 100,0 % [72,2 % – 100,0 %] (n=10) | 0,96 s |
@@ -81,7 +80,7 @@ La latencia es Whisper + LLM por audio. No incluye la descarga desde Meta ni el 
 
 ### Por tipo de audio
 
-| Grupo | Audios | WER | Monto | Categoría | F1 macro | Intención | Latencia media |
+| Grupo | Audios | WER | Monto | Categoría | F1 macro | Intención | Procesamiento medio |
 |---|---|---|---|---|---|---|---|
 | corrección | 5 | 7,7 % | 80,0 % [37,6 % – 96,4 %] (n=5) | 66,7 % [20,8 % – 93,9 %] (n=3) | 66,7 % | 100,0 % [56,6 % – 100,0 %] (n=5) | 0,99 s |
 | sin gasto | 11 | 2,9 % | — — (n=0) | — — (n=0) | — | 90,9 % [62,3 % – 98,4 %] (n=11) | 0,89 s |

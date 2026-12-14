@@ -12,6 +12,7 @@ Uso (desde la raíz del proyecto):
   python eval/run_eval.py --conjunto test --confirmo-prueba-final   # SOLO al final del proyecto
   python eval/run_eval.py --conjunto test --solo-wandb      # sube a W&B resultados ya guardados (sin Groq)
   python eval/run_eval.py --sin-wandb                       # evalúa sin subir nada a W&B
+  python eval/run_eval.py --conjunto test --solo-reporte    # rehace reporte.md con lo guardado (sin Groq)
 
 Regla del proyecto: el sistema se ajusta solo con los 40 audios de desarrollo. Los 110 de prueba
 final se corren una vez, al final, y de ellos salen las métricas que se reportan.
@@ -73,7 +74,8 @@ MAX_RATE_LIMIT_RETRIES = 3
 # Metas de CLAUDE.md
 GOAL_AMOUNT = 0.85
 GOAL_F1 = 0.80
-GOAL_LATENCY_SECONDS = 10.0
+# Las metas de tiempo (registro < 10 s, extremo a extremo < 25 s) NO se evalúan aquí: el tiempo de estos
+# audios es solo Whisper + LLM («tiempo de procesamiento»). Se miden con mensajes reales (eval/produccion.py).
 
 TZ = ZoneInfo("America/Bogota")
 
@@ -392,13 +394,12 @@ def build_report(records: list[dict], conjunto: str, partial: bool, api_calls: d
         f"{_yes(w['monto']['valor'] >= GOAL_AMOUNT)} |",
         f"| F1 macro de categoría | ≥ 80 % | {_pct(w['f1']['valor'])} | {_ic(w['f1']['ic'])} | "
         f"{_yes(w['f1']['valor'] >= GOAL_F1)} |",
-        f"| Tiempo de procesamiento (Whisper + LLM, media) | < 10 s | {_sec(lat['media'])} | [{_sec(lat['ic'][0])} – {_sec(lat['ic'][1])}] | "
-        f"{_yes(lat['media'] < GOAL_LATENCY_SECONDS)} |",
         "",
         "«¿Cumple?» compara la estimación puntual con la meta. Si el intervalo de confianza cruza la meta, "
         "con esta muestra no se puede afirmar con seguridad que se cumpla (ni que no).",
         "",
-        "El tiempo de procesamiento no incluye la descarga desde Meta ni el envío por WhatsApp; la meta de < 10 s del tiempo de registro (webhook → respuesta) se mide con mensajes reales en W&B (Fase 9).",
+        "Las metas de tiempo (registro < 10 s y extremo a extremo < 25 s) no se miden con estos audios: se miden "
+        "con mensajes reales por WhatsApp registrados en W&B (ver «Monitoreo en producción»).",
         "",
         "## Todas las métricas",
         "",
@@ -416,17 +417,18 @@ def build_report(records: list[dict], conjunto: str, partial: bool, api_calls: d
         f"| Gastos guardados sin preguntar | {_acc(w['guardado_directo'])} | {_acc(lit['guardado_directo'])} |",
         f"| Guardados sin preguntar y con montos correctos | {_acc(w['guardado_correcto'])} | "
         f"{_acc(lit['guardado_correcto'])} |",
-        f"| Latencia media / p50 / p95 | {_sec(lat['media'])} / {_sec(lat['p50'])} / {_sec(lat['p95'])} | — |",
+        f"| Tiempo de procesamiento (Whisper + LLM): media / p50 / p95 | {_sec(lat['media'])} / {_sec(lat['p50'])} / "
+        f"{_sec(lat['p95'])} | — |",
         "",
-        "La latencia es Whisper + LLM por audio. No incluye la descarga desde Meta ni el envío de la "
-        "respuesta por WhatsApp; eso se mide en producción (Fase 9). Los resultados en caché conservan "
-        "la latencia de la primera llamada.",
+        "El tiempo de procesamiento es solo Whisper + LLM por audio. **No es el tiempo de registro del proyecto** "
+        "(no incluye la descarga desde Meta, la base de datos ni el envío por WhatsApp), así que no se compara "
+        "con ninguna meta; es un dato de diagnóstico. Los resultados en caché conservan el tiempo de la primera llamada.",
         "",
         "## Desglose (pipeline real con Whisper)",
     ]
     for column, title in (("hablante_id", "Por hablante"), ("ruido", "Por ruido"), ("tipo", "Por tipo de audio")):
         lines += ["", f"### {title}", "",
-                  "| Grupo | Audios | WER | Monto | Categoría | F1 macro | Intención | Latencia media |",
+                  "| Grupo | Audios | WER | Monto | Categoría | F1 macro | Intención | Procesamiento medio |",
                   "|---|---|---|---|---|---|---|---|"]
         for group in sorted({r[column] for r in records}):
             s = summarize([r for r in records if r[column] == group], "whisper")
@@ -515,8 +517,8 @@ def final_summary(records: list[dict], production: pd.DataFrame | None) -> str:
                       "queda por debajo: con esta muestra no se puede descartar que el valor real esté "
                       "ligeramente bajo la meta."]
     lines += ["", "Fuentes: calidad = 110 audios de prueba final (abajo); tiempos = mensajes reales por WhatsApp "
-                  "registrados en W&B (sección «Monitoreo en producción»). El «tiempo de procesamiento» de la "
-                  "tabla siguiente es solo Whisper + LLM y no reemplaza al tiempo de registro.",
+                  "registrados en W&B (sección «Monitoreo en producción»). El «tiempo de procesamiento» que aparece "
+                  "más abajo es solo Whisper + LLM: no es el tiempo de registro y no se compara con la meta de 10 s.",
               "", "### Gráficas para la sustentación", "",
               "En `eval/resultados/graficas/` (se generan con `python eval/graficas.py`):", ""]
     lines += [f"- `{name}`: {why}" for name, why in PRESENTATION_CHARTS]
@@ -568,11 +570,12 @@ def wandb_metrics(records: list[dict]) -> dict[str, float]:
         if path == "whisper":
             lat = s["latencia"]
             out["whisper/wer"] = s["wer"]
-            out["latencia/media"], out["latencia/p50"], out["latencia/p95"] = lat["media"], lat["p50"], lat["p95"]
-            out["latencia/ic_bajo"], out["latencia/ic_alto"] = lat["ic"]
+            # Solo Whisper + LLM: dato de diagnóstico, sin meta (el tiempo de registro sale de producción).
+            out["procesamiento/media"], out["procesamiento/p50"] = lat["media"], lat["p50"]
+            out["procesamiento/p95"] = lat["p95"]
+            out["procesamiento/ic_bajo"], out["procesamiento/ic_alto"] = lat["ic"]
             out["cumple/monto"] = int(s["monto"]["valor"] >= GOAL_AMOUNT)
             out["cumple/f1"] = int(s["f1"]["valor"] >= GOAL_F1)
-            out["cumple/procesamiento"] = int(lat["media"] < GOAL_LATENCY_SECONDS)
     return out
 
 
@@ -611,7 +614,8 @@ def log_to_wandb(records: list[dict], conjunto: str, partial: bool) -> str | Non
             config={"conjunto": conjunto, "parcial": partial, "audios": len(records),
                     "stt_model": STT_MODEL, "stt_config": STT_CONFIG_HASH,
                     "llm_model": LLM_MODEL, "llm_config": LLM_CONFIG_HASH},
-            notes="Latencia = Whisper + LLM por audio (sin descarga desde Meta ni envío por WhatsApp).",
+            notes="Tiempo de procesamiento = Whisper + LLM por audio; no es el tiempo de registro y no tiene meta. "
+                  "Las metas de tiempo se miden con mensajes reales (sesión de producción).",
             settings=wandb.Settings(silent=True),
         )
     except Exception as error:
@@ -624,19 +628,18 @@ def log_to_wandb(records: list[dict], conjunto: str, partial: bool) -> str | Non
         y_true, y_pred = confusion_indices(records)
         latencies = [r["latencia"] for r in records if r["latencia"] is not None]
         latency_table = wandb.Table(columns=["estadistico", "segundos"], data=[
-            ["media", metrics["latencia/media"]], ["p95", metrics["latencia/p95"]],
-            ["meta (10 s)", GOAL_LATENCY_SECONDS]])
+            ["media", metrics["procesamiento/media"]], ["p95", metrics["procesamiento/p95"]]])
         quality_table = wandb.Table(columns=["metrica", "valor"], data=[
             ["monto", metrics["whisper/monto"]], ["categoria", metrics["whisper/categoria"]],
             ["f1 macro", metrics["whisper/f1_macro"]], ["intencion", metrics["whisper/intent"]],
             ["wer", metrics["whisper/wer"]]])
         confusion = confusion_table(records).reset_index()
         run.log({
-            "panel/latencia_media_p95": wandb.plot.bar(
+            "panel/procesamiento_media_p95": wandb.plot.bar(
                 latency_table, "estadistico", "segundos", title="Tiempo de procesamiento (Whisper + LLM): media y p95 (s)"),
-            "panel/latencia_histograma": wandb.plot.histogram(
+            "panel/procesamiento_histograma": wandb.plot.histogram(
                 wandb.Table(columns=["segundos"], data=[[x] for x in latencies]), "segundos",
-                title="Latencia por audio (s)"),
+                title="Tiempo de procesamiento por audio, Whisper + LLM (s)"),
             "panel/matriz_confusion": wandb.plot.confusion_matrix(
                 y_true=y_true, preds=y_pred, class_names=CONFUSION_CLASSES,
                 title="Matriz de confusión de categorías (Whisper)"),
@@ -645,7 +648,7 @@ def log_to_wandb(records: list[dict], conjunto: str, partial: bool) -> str | Non
             "tablas/matriz_confusion": wandb.Table(dataframe=confusion),
             "tablas/desglose": wandb.Table(
                 columns=["dimension", "grupo", "audios", "wer", "monto", "categoria", "f1_macro", "intencion",
-                         "latencia_media", "latencia_p95"],
+                         "procesamiento_medio", "procesamiento_p95"],
                 data=breakdown_rows(records)),
         })
         url = run.url
@@ -655,6 +658,26 @@ def log_to_wandb(records: list[dict], conjunto: str, partial: bool) -> str | Non
     finally:
         run.finish()
     return url
+
+
+def rebuild_report(conjunto: str) -> Path:
+    """Rehace reporte.md desde registros.json sin llamar a Groq.
+
+    Conserva la línea «Generado: …» del reporte anterior: las cifras siguen siendo de esa corrida.
+    """
+    path = RESULTS_DIR / conjunto / "reporte.md"
+    records = load_saved_records(conjunto)
+    text = build_report(records, conjunto, partial=False, api_calls={"stt": 0, "llm": 0})
+    if path.exists():
+        old_header = next((line for line in path.read_text(encoding="utf-8").splitlines()
+                           if line.startswith("Generado:")), None)
+        new_header = next(line for line in text.splitlines() if line.startswith("Generado:"))
+        if old_header:
+            text = text.replace(new_header, old_header, 1)
+    path.write_text(text, encoding="utf-8")
+    if conjunto == "test":
+        update_final_report(records, path)
+    return path
 
 
 def load_saved_records(conjunto: str) -> list[dict]:
@@ -681,6 +704,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--llm-por-minuto", type=int, default=DEFAULT_LLM_PER_MINUTE)
     wandb_group = parser.add_mutually_exclusive_group()
     wandb_group.add_argument("--sin-wandb", action="store_true", help="no sube los resultados a Weights & Biases")
+    wandb_group.add_argument("--solo-reporte", action="store_true",
+                             help="no llama a Groq: rehace reporte.md con los resultados ya guardados")
     wandb_group.add_argument("--solo-wandb", action="store_true",
                              help="no llama a Groq: sube a W&B los resultados ya guardados en eval/resultados/<conjunto>")
     return parser.parse_args(argv)
@@ -716,6 +741,10 @@ def main(argv: list[str] | None = None) -> None:
     if hasattr(sys.stdout, "reconfigure"):  # la consola de Windows no muestra «≥» ni emojis sin esto
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    if args.solo_reporte:  # no vuelve a evaluar: solo rehace el texto del reporte
+        path = rebuild_report(args.conjunto)
+        print(f"Reporte rehecho (sin llamar a Groq): {path.relative_to(ROOT)}")
+        return
     if args.solo_wandb:  # no vuelve a evaluar: solo sube lo que ya está en disco
         load_settings()  # carga WANDB_API_KEY desde .env (y valida que esté)
         url = log_to_wandb(load_saved_records(args.conjunto), args.conjunto, partial=False)
